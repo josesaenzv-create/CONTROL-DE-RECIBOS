@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Control de Recibos - CREDIBAN PERÚ</title>
+    <!-- Librerías Core -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Librerías para PDF -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
+    <style>
+        body { background-color: #f3f4f6; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .tab-active { border-bottom: 4px solid #16a34a; color: #16a34a; font-weight: bold; }
+        .tab-inactive { color: #6b7280; font-weight: medium; border-bottom: 4px solid transparent; }
+        .tab-inactive:hover { color: #374151; border-bottom: 4px solid #d1d5db; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Extracción segura CSV
+        const parseCSVLineSafe = (line, separator) => {
+            const result = [];
+            let current = '';
+            let inQuotes = false;
+            for (let i = 0; i < line.length; i++) {
+                const char = line[i];
+                if (char === '"') inQuotes = !inQuotes;
+                else if (char === separator && !inQuotes) { result.push(current); current = ''; } 
+                else current += char;
+            }
+            result.push(current);
+            return result.map(s => s.trim().replace(/^"|"$/g, ''));
+        };
+
+        // Función para parsear "DD/MM/YY HH:mm" a Timestamp
+        const parseDateString = (dateStr) => {
+            if (!dateStr || dateStr === '-') return null;
+            const [datePart] = dateStr.split(' ');
+            const [d, m, y] = datePart.split('/');
+            if (!d || !m || !y) return null;
+            const fullYear = 2000 + parseInt(y, 10);
+            return new Date(fullYear, parseInt(m, 10)-1, parseInt(d, 10)).getTime();
+        };
+
+        function SistemaRecibos() {
+            // ==========================================
+            // ESTADO DE LOGIN / PANTALLA DE BLOQUEO
+            // ==========================================
+            const [isLoggedIn, setIsLoggedIn] = React.useState(() => {
+                return sessionStorage.getItem('crediban_recibos_logged_in') === 'true';
+            });
+            const [passInput, setPassInput] = React.useState('');
+            const [loginError, setLoginError] = React.useState(false);
+
+            const verificarClave = (e) => {
+                e.preventDefault();
+                if (passInput === "CREDICAJA123") {
+                    sessionStorage.setItem('crediban_recibos_logged_in', 'true');
+                    setIsLoggedIn(true);
+                } else {
+                    setLoginError(true);
+                }
+            };
+
+            // Estados de la App
+            const [activeTab, setActiveTab] = React.useState('dashboard');
+            
+            const [recibos, setRecibos] = React.useState(() => {
+                const guardado = localStorage.getItem('crediban_recibos');
+                return guardado ? JSON.parse(guardado) : [];
+            });
+
+            const [asesores, setAsesores] = React.useState(() => {
+                const guardadoAsesores = localStorage.getItem('crediban_asesores');
+                return guardadoAsesores ? JSON.parse(guardadoAsesores) : [];
+            });
+            const [nuevoAsesor, setNuevoAsesor] = React.useState('');
+
+            // Estados de Formularios
+            const [formAsignar, setFormAsignar] = React.useState({ asesor: '', inicio: '', fin: '' });
+            const [formRendir, setFormRendir] = React.useState({ numeroBusqueda: '', cliente: '', monto: '' });
+            const [reciboEncontrado, setReciboEncontrado] = React.useState(null);
+
+            // Filtros Core
+            const [searchTerm, setSearchTerm] = React.useState('');
+            const [filterAsesor, setFilterAsesor] = React.useState('Todos');
+
+            // NUEVOS CONTROLES DE FECHA AVANZADOS
+            const [filterTimeMode, setFilterTimeMode] = React.useState('Todos'); // 'Todos', 'Dia', 'Mes', 'Rango'
+            
+            const hoy = new Date();
+            const hoyStr = hoy.toISOString().split('T')[0];
+            const mesStr = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
+            
+            const [dateDay, setDateDay] = React.useState(hoyStr);
+            const [dateMonth, setDateMonth] = React.useState(mesStr);
+            const [dateStart, setDateStart] = React.useState(hoyStr);
+            const [dateEnd, setDateEnd] = React.useState(hoyStr);
+
+            // Estado de Edición
+            const [editingRecibo, setEditingRecibo] = React.useState(null);
+
+            React.useEffect(() => { localStorage.setItem('crediban_recibos', JSON.stringify(recibos)); }, [recibos]);
+            React.useEffect(() => { localStorage.setItem('crediban_asesores', JSON.stringify(asesores)); }, [asesores]);
+
+            const getFechaCorta = () => {
+                const f = new Date();
+                return f.toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' ' + 
+                       f.toLocaleTimeString('es-PE', { hour: '2-digit', minute:'2-digit' });
+            };
+
+            // ==========================================
+            // LÓGICA DE FILTRADO (CON BUSCADOR DE FECHAS AVANZADO)
+            // ==========================================
+            const getFilteredRecibos = () => {
+                return recibos.filter(r => {
+                    // Filtro Búsqueda
+                    const term = searchTerm.toLowerCase();
+                    const matchSearch = r.numero.toString().includes(term) || r.cliente.toLowerCase().includes(term) || r.asesor.toLowerCase().includes(term);
+                    
+                    // Filtro Asesor
+                    const matchAsesor = filterAsesor === 'Todos' || r.asesor === filterAsesor;
+                    
+                    // Filtro Fechas
+                    let matchTime = true;
+                    if (filterTimeMode !== 'Todos') {
+                        const tSalida = parseDateString(r.fechaSalida);
+                        const tIngreso = parseDateString(r.fechaIngreso);
+
+                        if (filterTimeMode === 'Dia' && dateDay) {
+                            const [y, m, d] = dateDay.split('-');
+                            const targetT = new Date(parseInt(y), parseInt(m)-1, parseInt(d)).getTime();
+                            matchTime = (tSalida === targetT || tIngreso === targetT);
+                        } 
+                        else if (filterTimeMode === 'Mes' && dateMonth) {
+                            const [y, m] = dateMonth.split('-');
+                            const targetY = parseInt(y);
+                            const targetM = parseInt(m) - 1;
+                            
+                            const checkMonth = (timestamp) => {
+                                if (!timestamp) return false;
+                                const date = new Date(timestamp);
+                                return date.getFullYear() === targetY && date.getMonth() === targetM;
+                            };
+                            matchTime = (checkMonth(tSalida) || checkMonth(tIngreso));
+                        } 
+                        else if (filterTimeMode === 'Rango' && dateStart && dateEnd) {
+                            const [sy, sm, sd] = dateStart.split('-');
+                            const [ey, em, ed] = dateEnd.split('-');
+                            const startT = new Date(parseInt(sy), parseInt(sm)-1, parseInt(sd)).getTime();
+                            const endT = new Date(parseInt(ey), parseInt(em)-1, parseInt(ed)).getTime();
+                            
+                            const checkRange = (timestamp) => {
+                                if (!timestamp) return false;
+                                return (timestamp >= startT && timestamp <= endT);
+                            };
+                            matchTime = (checkRange(tSalida) || checkRange(tIngreso));
+                        }
+                    }
+
+                    return matchSearch && matchAsesor && matchTime;
+                }).sort((a,b) => b.numero - a.numero);
+            };
+
+            const filteredRecibos = getFilteredRecibos();
+            const totalEnCampo = filteredRecibos.filter(r => r.estado === 'En Campo').length;
+            const totalCobrados = filteredRecibos.filter(r => r.estado === 'Cobrado').length;
+            const dineroRecaudado = filteredRecibos.filter(r => r.estado === 'Cobrado').reduce((acc, r) => acc + r.monto, 0);
+
+            // ==========================================
+            // LÓGICA DE EDICIÓN
+            // ==========================================
+            const handleSaveEdit = (e) => {
+                e.preventDefault();
+                setRecibos(recibos.map(r => {
+                    if (r.numero === editingRecibo.numero) {
+                        let nuevaFechaIngreso = editingRecibo.fechaIngreso;
+                        if (editingRecibo.estado !== 'En Campo' && (nuevaFechaIngreso === '-' || !nuevaFechaIngreso)) {
+                            nuevaFechaIngreso = getFechaCorta();
+                        }
+                        if (editingRecibo.estado === 'En Campo') {
+                            nuevaFechaIngreso = '-';
+                        }
+                        return { 
+                            ...r, 
+                            cliente: editingRecibo.cliente.toUpperCase(), 
+                            monto: parseFloat(editingRecibo.monto) || 0,
+                            estado: editingRecibo.estado,
+                            fechaIngreso: nuevaFechaIngreso
+                        };
+                    }
+                    return r;
+                }));
+                setEditingRecibo(null);
+            };
+
+            // ==========================================
+            // GENERACIÓN DE PDF
+            // ==========================================
+            const generarPDF = () => {
+                if (filteredRecibos.length === 0) {
+                    alert("No hay datos para generar el reporte con los filtros actuales.");
+                    return;
+                }
+                
+                const { jsPDF } = window.jspdf;
+                const doc = new jsPDF('p');
+                const fechaActual = getFechaCorta();
+                
+                let filtroTexto = filterTimeMode === 'Todos' ? 'Todo el Historial' :
+                                  filterTimeMode === 'Dia' ? `Día: ${dateDay}` :
+                                  filterTimeMode === 'Mes' ? `Mes: ${dateMonth}` :
+                                  `Rango: ${dateStart} al ${dateEnd}`;
+
+                const drawTable = (data, title, startY) => {
+                    doc.setFontSize(14);
+                    doc.setTextColor(22, 163, 74);
+                    doc.text(title, 14, startY);
+                    
+                    const tableData = data.map(r => [
+                        r.numero, r.asesor, r.estado, r.cliente, `S/ ${r.monto.toFixed(2)}`, r.fechaSalida, r.fechaIngreso !== '-' ? r.fechaIngreso.split(' ')[0] : '-'
+                    ]);
+
+                    doc.autoTable({
+                        startY: startY + 5,
+                        head: [['N°', 'Asesor', 'Estado', 'Cliente', 'Monto', 'F. Salida', 'F. Ingreso']],
+                        body: tableData,
+                        theme: 'grid',
+                        headStyles: { fillColor: [22, 163, 74] },
+                        styles: { fontSize: 8 },
+                        margin: { top: 15 }
+                    });
+                };
+
+                if (filterAsesor === 'Todos') {
+                    doc.setFontSize(18);
+                    doc.setTextColor(40);
+                    doc.text("Reporte General de Recibos - CREDIBAN", 14, 20);
+                    doc.setFontSize(10);
+                    doc.text(`Fecha de emisión: ${fechaActual}`, 14, 26);
+                    doc.text(`Filtro de Tiempo: ${filtroTexto}`, 14, 32);
+                    
+                    doc.setFontSize(12);
+                    doc.text(`Resumen Global:`, 14, 42);
+                    doc.setFontSize(10);
+                    doc.text(`• Total Cobrados: ${totalCobrados} | Recaudado: S/ ${dineroRecaudado.toFixed(2)}`, 14, 48);
+                    doc.text(`• Recibos Pendientes (En Campo): ${totalEnCampo}`, 14, 54);
+
+                    drawTable(filteredRecibos, "Historial Global", 65);
+
+                    const asesoresUnicos = [...new Set(filteredRecibos.map(r => r.asesor))];
+                    asesoresUnicos.forEach(asesorName => {
+                        const dataAsesor = filteredRecibos.filter(r => r.asesor === asesorName);
+                        if(dataAsesor.length > 0){
+                            doc.addPage();
+                            const cobradosAsesor = dataAsesor.filter(r => r.estado === 'Cobrado');
+                            const montoAsesor = cobradosAsesor.reduce((acc, r) => acc + r.monto, 0);
+                            
+                            doc.setFontSize(16);
+                            doc.setTextColor(40);
+                            doc.text(`Reporte Individual: ${asesorName}`, 14, 20);
+                            doc.setFontSize(10);
+                            doc.text(`Recaudado: S/ ${montoAsesor.toFixed(2)} (${cobradosAsesor.length} recibos)`, 14, 28);
+                            
+                            drawTable(dataAsesor, "Detalle de Recibos", 38);
+                        }
+                    });
+                } else {
+                    doc.setFontSize(18);
+                    doc.setTextColor(40);
+                    doc.text(`Reporte de Recibos: ${filterAsesor}`, 14, 20);
+                    doc.setFontSize(10);
+                    doc.text(`Fecha de emisión: ${fechaActual} | Filtro: ${filtroTexto}`, 14, 26);
+                    doc.text(`Resumen: ${totalCobrados} cobrados | Recaudado: S/ ${dineroRecaudado.toFixed(2)}`, 14, 32);
+                    
+                    drawTable(filteredRecibos, "Detalle de Recibos", 45);
+                }
+
+                doc.save(`Reporte_Recibos_${filterAsesor}_${fechaActual.replace(/\//g, '-').replace(/:/g, '')}.pdf`);
+            };
+
+            // ==========================================
+            // FUNCIONES BASE RESTANTES
+            // ==========================================
+            const handleRestaurarCSV = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    const lines = evt.target.result.split('\n');
+                    const nuevosRecibos = [];
+                    const nuevosAsesores = new Set(asesores);
+                    for (let i = 1; i < lines.length; i++) {
+                        const line = lines[i].trim();
+                        if (!line) continue;
+                        const cols = parseCSVLineSafe(line, ',');
+                        if (cols.length >= 7) {
+                            const num = parseInt(cols[0]);
+                            const monto = parseFloat(cols[5]);
+                            if (!isNaN(num)) {
+                                nuevosRecibos.push({
+                                    numero: num, asesor: cols[1].toUpperCase(), estado: cols[2],
+                                    fechaSalida: cols[3], cliente: cols[4], monto: isNaN(monto) ? 0 : monto, fechaIngreso: cols[6]
+                                });
+                                nuevosAsesores.add(cols[1].toUpperCase());
+                            }
+                        }
+                    }
+                    if (nuevosRecibos.length > 0) {
+                        setRecibos(nuevosRecibos); setAsesores(Array.from(nuevosAsesores).sort());
+                        alert(`✅ Sistema restaurado. ${nuevosRecibos.length} recibos recuperados.`); setActiveTab('dashboard');
+                    } else alert("❌ No se pudo leer el archivo.");
+                };
+                reader.readAsText(file); e.target.value = null; 
+            };
+
+            const borrarTodo = () => {
+                if(confirm("⚠️ ADVERTENCIA: ¿Estás seguro de BORRAR TODOS LOS RECIBOS?")){ setRecibos([]); setActiveTab('dashboard'); }
+            };
+
+            const exportarExcel = () => {
+                if (recibos.length === 0) return alert("No hay datos para exportar.");
+                let csv = "\uFEFFNúmero,Asesor,Estado,Fecha Salida,Cliente,Monto,Fecha Ingreso\n";
+                recibos.sort((a,b) => b.numero - a.numero).forEach(r => {
+                    csv += `${r.numero},${r.asesor},${r.estado},"${r.fechaSalida}","${r.cliente}",${r.monto},"${r.fechaIngreso}"\n`;
+                });
+                const link = document.createElement("a");
+                link.setAttribute("href", URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })));
+                link.setAttribute("download", `Backup_Recibos.csv`);
+                link.click();
+            };
+
+            const handleAgregarAsesor = (e) => {
+                e.preventDefault();
+                const nom = nuevoAsesor.trim().toUpperCase();
+                if (!nom || asesores.includes(nom)) return;
+                setAsesores([...asesores, nom].sort()); setNuevoAsesor('');
+            };
+
+            const handleAsignar = (e) => {
+                e.preventDefault();
+                const inicio = parseInt(formAsignar.inicio), fin = parseInt(formAsignar.fin);
+                if (!formAsignar.asesor || isNaN(inicio) || isNaN(fin) || inicio > fin) return;
+                if (recibos.some(r => r.numero >= inicio && r.numero <= fin)) return alert("❌ Error: Rango ya registrado.");
+                
+                const nuevos = [];
+                const fecha = getFechaCorta();
+                for (let i = inicio; i <= fin; i++) nuevos.push({ numero: i, asesor: formAsignar.asesor, estado: 'En Campo', fechaSalida: fecha, cliente: '-', monto: 0, fechaIngreso: '-' });
+                setRecibos([...recibos, ...nuevos]); setFormAsignar({ asesor: '', inicio: '', fin: '' });
+                alert(`✅ Asignados ${nuevos.length} recibos.`);
+            };
+
+            const handleRendir = (e) => {
+                e.preventDefault();
+                if (!reciboEncontrado) return;
+                const monto = parseFloat(formRendir.monto);
+                const cli = formRendir.cliente.trim().toUpperCase();
+                if (!cli || isNaN(monto) || monto <= 0) return;
+
+                setRecibos(recibos.map(r => r.numero === reciboEncontrado.numero ? { ...r, estado: 'Cobrado', cliente: cli, monto: monto, fechaIngreso: getFechaCorta() } : r));
+                setFormRendir({ numeroBusqueda: '', cliente: '', monto: '' }); setReciboEncontrado(null);
+                alert("✅ Rendido correctamente.");
+            };
+
+            // ==========================================
+            // RENDER: PANTALLA DE BLOQUEO O APLICACIÓN
+            // ==========================================
+            if (!isLoggedIn) {
+                return (
+                    <div className="fixed inset-0 bg-[#f3f4f6] flex items-center justify-center z-50 p-4">
+                        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md text-center border-t-4 border-[#16a34a]">
+                            
+                            {/* Logo CREDIBAN */}
+                            <div className="w-20 h-auto mx-auto mb-4 flex justify-center items-center">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 240" className="w-full h-full">
+                                    <g fill="#59B447">
+                                        <rect x="90" y="8" width="24" height="15" rx="7.5"/>
+                                        <rect x="71" y="33" width="61" height="15" rx="7.5"/>
+                                        <rect x="50" y="58" width="74" height="15" rx="7.5"/>
+                                        <rect x="31" y="83" width="75" height="15" rx="7.5"/>
+                                        <rect x="24" y="108" width="63" height="15" rx="7.5"/>
+                                        <rect x="37" y="133" width="24" height="15" rx="7.5"/>
+                                        <path d="M143 55 C141 78 130 95 111 107 C96 117 81 122 72 134 C62 147 63 166 70 181 C76 195 87 208 97 216 C107 201 118 189 131 177 C144 166 157 156 164 141 C173 123 173 104 168 89 C164 74 156 62 143 55 Z"/>
+                                    </g>
+                                </svg>
+                            </div>
+                            
+                            <h2 className="text-2xl font-bold text-gray-800 tracking-tight">Acceso al Sistema</h2>
+                            <p className="text-sm text-gray-500 mb-8 mt-1">Control de Recibos - CREDIBAN PERÚ</p>
+
+                            <form onSubmit={verificarClave} className="space-y-4">
+                                <input 
+                                    type="password" 
+                                    placeholder="Ingrese la contraseña" 
+                                    value={passInput} 
+                                    onChange={e => {setPassInput(e.target.value); setLoginError(false);}}
+                                    className="w-full px-4 py-3 border-2 border-[#16a34a] rounded-xl focus:outline-none focus:ring-4 focus:ring-[#16a34a]/30 text-center text-lg tracking-widest transition-all" 
+                                />
+                                
+                                <button 
+                                    type="submit" 
+                                    className="w-full bg-[#16a34a] hover:bg-green-700 text-white font-bold py-3 rounded-xl transition-colors shadow-md">
+                                    Ingresar al Panel
+                                </button>
+                                
+                                {loginError && (
+                                    <p className="text-red-500 text-sm font-semibold pt-2">Contraseña incorrecta, intente de nuevo.</p>
+                                )}
+                            </form>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen">
+                    {/* MODAL DE EDICIÓN */}
+                    {editingRecibo && (
+                        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+                            <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border-t-4 border-blue-500">
+                                <h3 className="text-xl font-bold text-gray-800 mb-4">✏️ Editar Recibo N° {editingRecibo.numero}</h3>
+                                <form onSubmit={handleSaveEdit} className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-700">Estado</label>
+                                        <select value={editingRecibo.estado} onChange={e => setEditingRecibo({...editingRecibo, estado: e.target.value})} className="w-full border px-3 py-2 rounded-lg">
+                                            <option value="En Campo">En Campo</option>
+                                            <option value="Cobrado">Cobrado</option>
+                                            <option value="Anulado">Anulado</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-700">Cliente</label>
+                                        <input type="text" value={editingRecibo.cliente} onChange={e => setEditingRecibo({...editingRecibo, cliente: e.target.value})} className="w-full border px-3 py-2 rounded-lg uppercase"/>
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-bold text-gray-700">Monto (S/)</label>
+                                        <input type="number" step="0.01" value={editingRecibo.monto} onChange={e => setEditingRecibo({...editingRecibo, monto: e.target.value})} className="w-full border px-3 py-2 rounded-lg font-bold"/>
+                                    </div>
+                                    <div className="flex gap-3 pt-4">
+                                        <button type="button" onClick={() => setEditingRecibo(null)} className="flex-1 bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-2 rounded-lg">Cancelar</button>
+                                        <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg">Guardar Cambios</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    <header className="bg-green-700 text-white shadow-lg">
+                        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center flex-wrap gap-4">
+                            <div className="flex items-center gap-4">
+                                
+                                {/* LOGO AJUSTADO */}
+                                <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-2xl shadow-sm w-max border-2 border-green-600">
+                                    <div className="w-9 h-auto flex-shrink-0">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 240" className="w-full h-full">
+                                            <g fill="#59B447">
+                                                <rect x="90" y="8" width="24" height="15" rx="7.5"/>
+                                                <rect x="71" y="33" width="61" height="15" rx="7.5"/>
+                                                <rect x="50" y="58" width="74" height="15" rx="7.5"/>
+                                                <rect x="31" y="83" width="75" height="15" rx="7.5"/>
+                                                <rect x="24" y="108" width="63" height="15" rx="7.5"/>
+                                                <rect x="37" y="133" width="24" height="15" rx="7.5"/>
+                                                <path d="M143 55 C141 78 130 95 111 107 C96 117 81 122 72 134 C62 147 63 166 70 181 C76 195 87 208 97 216 C107 201 118 189 131 177 C144 166 157 156 164 141 C173 123 173 104 168 89 C164 74 156 62 143 55 Z"/>
+                                            </g>
+                                        </svg>
+                                    </div>
+                                    <div className="flex flex-col justify-center">
+                                        <span className="text-[#59B447] font-bold text-2xl leading-none tracking-widest" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
+                                            CREDIBAN
+                                        </span>
+                                        <span className="text-[#59B447] font-bold text-[9px] leading-tight tracking-wide mt-0.5" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>
+                                            empieza a construir tus sueños
+                                        </span>
+                                    </div>
+                                </div>
+
+                                {/* LETRITAS RESTAURADAS Y ESTILIZADAS */}
+                                <div className="flex flex-col">
+                                    <h1 className="text-3xl font-bold tracking-tight leading-tight">Control de Recibos</h1>
+                                    <p className="text-[15px] text-green-100 font-medium tracking-wide mt-0.5">Gestión de Ingresos y Salidas de Caja</p>
+                                </div>
+                            </div>
+                            <button onClick={exportarExcel} className="bg-green-900 hover:bg-green-800 px-4 py-2 rounded-lg font-medium shadow transition-colors flex items-center gap-2">
+                                📊 Backup General (Excel)
+                            </button>
+                        </div>
+                    </header>
+
+                    <div className="bg-white shadow">
+                        <div className="max-w-7xl mx-auto px-4 overflow-x-auto">
+                            <nav className="flex space-x-6 min-w-max">
+                                <button onClick={() => setActiveTab('dashboard')} className={`py-4 px-1 ${activeTab === 'dashboard' ? 'tab-active' : 'tab-inactive'}`}>📑 Dashboard General</button>
+                                <button onClick={() => setActiveTab('asignar')} className={`py-4 px-1 ${activeTab === 'asignar' ? 'tab-active' : 'tab-inactive'}`}>📤 1. Salida (Asignar)</button>
+                                <button onClick={() => setActiveTab('rendir')} className={`py-4 px-1 ${activeTab === 'rendir' ? 'tab-active' : 'tab-inactive'}`}>📥 2. Ingreso (Rendir)</button>
+                                <button onClick={() => setActiveTab('parametros')} className={`py-4 px-1 ${activeTab === 'parametros' ? 'tab-active' : 'tab-inactive'}`}>⚙️ Parámetros y Recuperación</button>
+                            </nav>
+                        </div>
+                    </div>
+
+                    <main className="max-w-7xl mx-auto px-4 py-8">
+                        
+                        {/* PESTAÑA: DASHBOARD Y FILTROS */}
+                        {activeTab === 'dashboard' && (
+                            <div className="space-y-6">
+                                
+                                {/* PANEL DE BÚSQUEDA Y FILTROS AVANZADOS */}
+                                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200">
+                                    {/* Fila 1: Búsqueda Libre y Asesor */}
+                                    <div className="flex flex-col md:flex-row gap-4 justify-between items-center mb-4 pb-4 border-b border-gray-100">
+                                        <div className="flex-1 w-full relative">
+                                            <input type="text" placeholder="🔍 Buscar recibo, cliente o asesor..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full border border-gray-300 rounded-lg pl-10 pr-4 py-2.5 focus:ring-2 focus:ring-green-500 font-medium text-gray-700 outline-none"/>
+                                        </div>
+                                        <div className="flex gap-3 w-full md:w-auto">
+                                            <select value={filterAsesor} onChange={(e) => setFilterAsesor(e.target.value)} className="w-full md:w-auto border border-gray-300 rounded-lg px-4 py-2.5 bg-gray-50 font-bold text-gray-700 outline-none focus:ring-2 focus:ring-green-500">
+                                                <option value="Todos">👥 Todos los Asesores</option>
+                                                {asesores.map(a => <option key={a} value={a}>{a}</option>)}
+                                            </select>
+                                            <button onClick={generarPDF} className="bg-red-600 hover:bg-red-700 text-white font-bold px-5 py-2.5 rounded-lg shadow flex items-center gap-2 whitespace-nowrap">
+                                                📄 PDF
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {/* Fila 2: Selector de Fechas Multi-modal */}
+                                    <h3 className="text-xs font-bold text-gray-500 uppercase mb-3 flex items-center gap-2">📅 Filtrar por Fecha</h3>
+                                    <div className="flex flex-wrap gap-2 mb-4">
+                                        {['Todos', 'Dia', 'Mes', 'Rango'].map(tipo => (
+                                            <button 
+                                                key={tipo}
+                                                onClick={() => setFilterTimeMode(tipo)}
+                                                className={`px-5 py-2 text-sm font-bold rounded-lg transition-colors ${filterTimeMode === tipo ? 'bg-green-600 shadow-md text-white' : 'text-gray-600 bg-white border border-gray-300 hover:bg-gray-100'}`}
+                                            >
+                                                {tipo === 'Todos' ? 'Todo el Historial' : tipo === 'Dia' ? 'Día Específico' : tipo === 'Mes' ? 'Por Mes' : 'Rango de Fechas'}
+                                            </button>
+                                        ))}
+                                    </div>
+
+                                    {/* Inputs Dinámicos de Fecha */}
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                        {filterTimeMode === 'Dia' && (
+                                            <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Día Específico</label><input type="date" value={dateDay} onChange={e => setDateDay(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
+                                        )}
+                                        {filterTimeMode === 'Mes' && (
+                                            <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Mes y Año</label><input type="month" value={dateMonth} onChange={e => setDateMonth(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
+                                        )}
+                                        {filterTimeMode === 'Rango' && (
+                                            <React.Fragment>
+                                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Fecha Inicio</label><input type="date" value={dateStart} onChange={e => setDateStart(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
+                                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Fecha Fin</label><input type="date" value={dateEnd} onChange={e => setDateEnd(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
+                                            </React.Fragment>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* TARJETAS DE RESUMEN */}
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-yellow-500 relative overflow-hidden">
+                                        <h3 className="text-gray-500 text-sm font-semibold uppercase">Recibos Pendientes</h3>
+                                        <p className="text-4xl font-bold text-gray-800 mt-2">{totalEnCampo}</p>
+                                    </div>
+                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-blue-500 relative overflow-hidden">
+                                        <h3 className="text-gray-500 text-sm font-semibold uppercase">Recibos Cobrados</h3>
+                                        <p className="text-4xl font-bold text-gray-800 mt-2">{totalCobrados}</p>
+                                    </div>
+                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-green-500 bg-green-50 relative overflow-hidden">
+                                        <h3 className="text-green-800 text-sm font-semibold uppercase">Dinero Recaudado</h3>
+                                        <p className="text-4xl font-bold text-green-600 mt-2">S/ {dineroRecaudado.toFixed(2)}</p>
+                                    </div>
+                                </div>
+
+                                {/* TABLA DE RESULTADOS */}
+                                <div className="bg-white rounded-xl shadow overflow-hidden">
+                                    <div className="overflow-x-auto">
+                                        <table className="min-w-full divide-y divide-gray-200">
+                                            <thead className="bg-gray-50">
+                                                <tr>
+                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase"># Recibo</th>
+                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Asesor</th>
+                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Estado</th>
+                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Cliente</th>
+                                                    <th className="px-4 py-3 text-right text-xs font-bold text-gray-500 uppercase">Monto</th>
+                                                    <th className="px-4 py-3 text-center text-xs font-bold text-gray-500 uppercase">Acción</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="bg-white divide-y divide-gray-200">
+                                                {filteredRecibos.length === 0 ? (
+                                                    <tr><td colSpan="6" className="text-center py-8 text-gray-500">No se encontraron recibos con estos filtros.</td></tr>
+                                                ) : filteredRecibos.map(r => (
+                                                    <tr key={r.numero} className="hover:bg-gray-50">
+                                                        <td className="px-4 py-3 whitespace-nowrap font-bold text-gray-900">N° {r.numero}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{r.asesor}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap">
+                                                            {r.estado === 'En Campo' && <span className="px-2 py-1 bg-yellow-100 text-yellow-800 rounded-md text-xs font-bold">En Campo <span className="font-normal">({r.fechaSalida})</span></span>}
+                                                            {r.estado === 'Cobrado' && <span className="px-2 py-1 bg-green-100 text-green-800 rounded-md text-xs font-bold">Cobrado <span className="font-normal">({r.fechaIngreso})</span></span>}
+                                                            {r.estado === 'Anulado' && <span className="px-2 py-1 bg-red-100 text-red-800 rounded-md text-xs font-bold">Anulado <span className="font-normal">({r.fechaIngreso})</span></span>}
+                                                        </td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{r.cliente}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-right text-gray-900">
+                                                            {r.monto > 0 ? `S/ ${r.monto.toFixed(2)}` : '-'}
+                                                        </td>
+                                                        <td className="px-4 py-3 whitespace-nowrap text-center">
+                                                            <button onClick={() => setEditingRecibo(r)} className="text-blue-600 hover:text-blue-900 font-bold text-sm bg-blue-50 px-3 py-1 rounded">✏️ Editar</button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* PESTAÑA PARÁMETROS */}
+                        {activeTab === 'parametros' && (
+                            <div className="max-w-4xl mx-auto">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    <div className="bg-white rounded-xl shadow-lg border-t-4 border-gray-600 overflow-hidden">
+                                        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200"><h2 className="text-lg font-bold text-gray-800">Agregar Asesor</h2></div>
+                                        <form onSubmit={handleAgregarAsesor} className="p-6">
+                                            <input type="text" required value={nuevoAsesor} onChange={(e) => setNuevoAsesor(e.target.value)} placeholder="Ej: MELISSA" className="w-full border border-gray-300 px-4 py-2 rounded-lg focus:ring-2 focus:ring-gray-500 uppercase mb-4"/>
+                                            <button type="submit" className="w-full bg-gray-800 hover:bg-gray-900 text-white font-bold py-2 px-4 rounded-lg">Guardar</button>
+                                        </form>
+                                    </div>
+                                    <div className="bg-white rounded-xl shadow-lg border-t-4 border-gray-600 overflow-hidden flex flex-col">
+                                        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200"><h2 className="text-lg font-bold text-gray-800">Registrados ({asesores.length})</h2></div>
+                                        <div className="p-6 flex-1 overflow-y-auto max-h-48">
+                                            <ul className="divide-y divide-gray-200">
+                                                {asesores.map(a => <li key={a} className="py-2 flex justify-between"><span className="font-medium text-gray-800">👤 {a}</span><button onClick={() => setAsesores(asesores.filter(x => x !== a))} className="text-red-500 text-sm font-bold">Eliminar</button></li>)}
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="bg-white rounded-xl shadow-lg border-t-4 border-yellow-500 overflow-hidden mt-6">
+                                    <div className="p-6 flex flex-col sm:flex-row gap-4 items-center justify-between bg-yellow-50">
+                                        <p className="text-sm text-yellow-800 font-medium">Sube el CSV de respaldo para recuperar todo.</p>
+                                        <label className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-3 px-6 rounded-lg cursor-pointer">
+                                            📂 Subir Backup <input type="file" accept=".csv" className="hidden" onChange={handleRestaurarCSV} />
+                                        </label>
+                                    </div>
+                                </div>
+                                <div className="mt-8 border-t-2 border-dashed border-gray-300 pt-8 flex justify-center">
+                                    <button onClick={borrarTodo} className="bg-red-50 text-red-600 border border-red-200 font-bold py-2 px-6 rounded-lg">⚠️ Eliminar todos los registros</button>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* PESTAÑA ASIGNAR */}
+                        {activeTab === 'asignar' && (
+                            <div className="max-w-xl mx-auto bg-white rounded-xl shadow-lg overflow-hidden border-t-4 border-blue-500">
+                                <div className="px-6 py-4 border-b border-gray-200 bg-gray-50"><h2 className="text-lg font-bold">📤 Salida de Recibos</h2></div>
+                                <form onSubmit={handleAsignar} className="p-6 space-y-6">
+                                    <select required value={formAsignar.asesor} onChange={e => setFormAsignar({...formAsignar, asesor: e.target.value})} className="w-full border px-4 py-2 rounded-lg"><option value="">-- Asesor --</option>{asesores.map(a => <option key={a} value={a}>{a}</option>)}</select>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <input type="number" required placeholder="Inicio N°" value={formAsignar.inicio} onChange={e => setFormAsignar({...formAsignar, inicio: e.target.value})} className="w-full border px-4 py-2 rounded-lg"/>
+                                        <input type="number" required placeholder="Final N°" value={formAsignar.fin} onChange={e => setFormAsignar({...formAsignar, fin: e.target.value})} className="w-full border px-4 py-2 rounded-lg"/>
+                                    </div>
+                                    <button type="submit" disabled={!asesores.length} className="w-full font-bold py-3 px-4 rounded-lg bg-blue-600 text-white">Registrar Salida</button>
+                                </form>
+                            </div>
+                        )}
+
+                        {/* PESTAÑA RENDIR */}
+                        {activeTab === 'rendir' && (
+                            <div className="max-w-xl mx-auto bg-white rounded-xl shadow-lg overflow-hidden border-t-4 border-green-500">
+                                <div className="p-6">
+                                    <div className="flex gap-4 mb-4">
+                                        <input type="number" value={formRendir.numeroBusqueda} onChange={e => setFormRendir({...formRendir, numeroBusqueda: e.target.value})} placeholder="Número..." className="flex-1 border px-4 py-2 rounded-lg text-lg font-bold" />
+                                        <button onClick={() => { const f = recibos.find(r => r.numero === parseInt(formRendir.numeroBusqueda)); f ? setReciboEncontrado(f) : alert("No encontrado"); }} className="bg-gray-800 text-white font-bold py-2 px-6 rounded-lg">Buscar</button>
+                                    </div>
+                                    {reciboEncontrado && (
+                                        <div className="mt-6 border border-green-200 rounded-lg p-5 bg-green-50">
+                                            <h3 className="font-bold text-green-900 text-xl mb-1">N° {reciboEncontrado.numero} - {reciboEncontrado.asesor}</h3>
+                                            {reciboEncontrado.estado === 'En Campo' ? (
+                                                <form onSubmit={handleRendir} className="space-y-4 pt-4">
+                                                    <input type="text" required value={formRendir.cliente} onChange={e => setFormRendir({...formRendir, cliente: e.target.value})} className="w-full border px-4 py-2 rounded-lg uppercase" placeholder="Cliente"/>
+                                                    <input type="number" step="0.01" required value={formRendir.monto} onChange={e => setFormRendir({...formRendir, monto: e.target.value})} className="w-full border px-4 py-2 rounded-lg text-xl font-bold" placeholder="Monto (S/)"/>
+                                                    <button type="submit" className="w-full bg-green-600 text-white font-bold py-3 rounded-lg">Rendir Pago</button>
+                                                </form>
+                                            ) : (<div className="pt-4 text-sm text-gray-700">Recibo <strong>{reciboEncontrado.estado}</strong>. Si hay error, ve al Dashboard a Editarlo.</div>)}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<SistemaRecibos />);
+    </script>
+</body>
+</html>
