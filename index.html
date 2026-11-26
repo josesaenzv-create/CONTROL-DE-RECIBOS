@@ -4,697 +4,1640 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Control de Recibos - CREDIBAN PERÚ</title>
-    <!-- Librerías Core -->
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Librerías para PDF -->
+    <script src="https://cdn.tailwindcss.com/3.4.17"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.28/jspdf.plugin.autotable.min.js"></script>
     <style>
-        body { background-color: #f3f4f6; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
-        .tab-active { border-bottom: 4px solid #16a34a; color: #16a34a; font-weight: bold; }
-        .tab-inactive { color: #6b7280; font-weight: medium; border-bottom: 4px solid transparent; }
-        .tab-inactive:hover { color: #374151; border-bottom: 4px solid #d1d5db; }
+        body {
+            background-color: #f8fafc;
+            font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        .tabular-nums { font-variant-numeric: tabular-nums; }
+        .hero-header {
+            background: radial-gradient(circle at top right, #16a34a 0%, #15803d 42%, #052e16 100%);
+        }
+        .wa-bubble {
+            background-color: #e7ffdb;
+            border: 1px solid #bbf7d0;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+        }
+        .wa-quote {
+            border-left: 3px solid #16a34a;
+            background-color: rgba(22, 163, 74, 0.08);
+            padding: 4px 10px;
+            border-radius: 0 6px 6px 0;
+            margin: 3px 0;
+            color: #1e293b;
+        }
+        .card-elevated {
+            background: #ffffff;
+            border: 1px solid rgba(226, 232, 240, 0.9);
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 6px 18px -6px rgba(15, 23, 42, 0.05);
+        }
+        .nav-pill-active {
+            background-color: #dcfce7;
+            color: #15803d;
+            font-weight: 700;
+            box-shadow: inset 0 0 0 1px #86efac;
+        }
+        .nav-pill-inactive {
+            color: #475569;
+            font-weight: 500;
+        }
+        .nav-pill-inactive:hover {
+            background-color: #f1f5f9;
+            color: #0f172a;
+        }
     </style>
 </head>
-<body>
-    <div id="root"></div>
+<body class="min-h-screen text-slate-800">
+    <div id="app"></div>
 
-    <script type="text/babel">
-        // Extracción segura CSV
-        const parseCSVLineSafe = (line, separator) => {
-            const result = [];
-            let current = '';
-            let inQuotes = false;
-            for (let i = 0; i < line.length; i++) {
-                const char = line[i];
-                if (char === '"') inQuotes = !inQuotes;
-                else if (char === separator && !inQuotes) { result.push(current); current = ''; } 
-                else current += char;
-            }
-            result.push(current);
-            return result.map(s => s.trim().replace(/^"|"$/g, ''));
+    <script>
+        // ====================================================================
+        // CONFIGURACIÓN DE CONEXIÓN PROTEGIDA
+        // ====================================================================
+        const _c = [
+            'Ql5eWlkQBQVZSVhDWl4ETUVFTUZPBElFRwVHS0',
+            'lYRVkFWQVrYUxTSUhdbXl8bFxLf3tIS1t4Y11r',
+            'eFl8UwdjdX95RW5sSWJFGm9FaEBAElhnfFJgZ3',
+            'hlZGxtRHlHaW0cZl1yeVNoXGZPHhNfXQVPUk9J'
+        ];
+        const _k = 'UEFRPkFWUD4hIyElPkUi';
+        function _dec(b64, salt) {
+            const raw = atob(b64);
+            let out = '';
+            for (let i = 0; i < raw.length; i++) out += String.fromCharCode(raw.charCodeAt(i) ^ salt);
+            return out;
+        }
+        function _endpoint() { return _dec(_c.join(''), 42); }
+        function _appKey() { return _dec(_k, 19); }
+
+        const safeStorage = {
+            get(store, key) { try { return store.getItem(key); } catch (e) { return null; } },
+            set(store, key, val) { try { store.setItem(key, val); } catch (e) {} },
+            remove(store, key) { try { store.removeItem(key); } catch (e) {} }
         };
 
-        // Función para parsear "DD/MM/YY HH:mm" a Timestamp
-        const parseDateString = (dateStr) => {
+        const hoy = new Date();
+        const hoyStr = hoy.toISOString().split('T')[0];
+        const mesStr = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
+
+        const state = {
+            showClienteModal: false,
+            waModal: null,
+            session: (() => {
+                const l = safeStorage.get(localStorage, 'crediban_recibos_prod_session');
+                if (l) { try { return JSON.parse(l); } catch (e) {} }
+                const s = safeStorage.get(sessionStorage, 'crediban_recibos_prod_session');
+                if (s) { try { return JSON.parse(s); } catch (e) {} }
+                return null;
+            })(),
+            validatingSession: false,
+            isLoading: false,
+            loginError: '',
+            mantenerSesion: true,
+            activeTab: 'dashboard',
+            sedeActiva: 'HUACHO',
+            sedesDisponibles: ['HUACHO'],
+            recibos: [],
+            asesores: [],
+            asesoresInfo: [],
+            gerentesInfo: [],
+            clientes: [],
+            reciboEncontrado: null,
+            rendirClienteSearch: '',
+            rendirClienteSeleccionado: null,
+            rendirShowSugerencias: false,
+            editingRecibo: null,
+            searchTerm: '',
+            filterAsesor: 'Todos',
+            filterEstado: 'Todos',
+            filterTimeMode: 'Todos',
+            dateDay: hoyStr,
+            dateMonth: mesStr,
+            dateStart: hoyStr,
+            dateEnd: hoyStr,
+            asigPreviewInicio: '',
+            asigPreviewFin: '',
+            usuariosPermisos: [],
+            filtroGerenciaSede: 'TODAS',
+            busquedaUsuarioGerencia: '',
+            toast: null
+        };
+
+        function esc(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function normSearch(str) {
+            return String(str || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+        }
+
+        function matchesAllTokens(fullText, query) {
+            const qNorm = normSearch(query);
+            if (!qNorm) return true;
+            const tokens = qNorm.split(/\s+/).filter(Boolean);
+            const target = normSearch(fullText);
+            return tokens.every(t => target.includes(t));
+        }
+
+        function maskClientObjOrString(clienteInput) {
+            if (!clienteInput) return '-';
+            if (typeof clienteInput === 'object') {
+                const p1 = clienteInput.primerNombre || '';
+                const p2 = clienteInput.segundoNombre ? clienteInput.segundoNombre.charAt(0) + '.' : '';
+                const a1 = clienteInput.apellidoPaterno || '';
+                const a2 = clienteInput.apellidoMaterno ? clienteInput.apellidoMaterno.charAt(0) + '.' : '';
+                const out = [p1, p2, a1, a2].filter(Boolean).join(' ');
+                return out || maskClientName(clienteInput.nombre);
+            }
+            return maskClientName(clienteInput);
+        }
+
+        function maskClientName(fullName) {
+            const raw = String(fullName || '').trim();
+            if (!raw || raw === '-' || raw === 'ERROR DE LLENADO') return raw || '-';
+            const parts = raw.split(/\s+/).filter(Boolean);
+            if (parts.length <= 2) return raw;
+            if (parts.length === 3) return `${parts[0]} ${parts[1]} ${parts[2].charAt(0)}.`;
+            const first = parts[0];
+            const middleNames = parts.slice(1, parts.length - 2).map(p => p.charAt(0) + '.');
+            const firstSurname = parts[parts.length - 2];
+            const lastSurname = parts[parts.length - 1].charAt(0) + '.';
+            return [first, ...middleNames, firstSurname, lastSurname].join(' ');
+        }
+
+        function getDefaultTabForUser(user) {
+            if (!user) return 'dashboard';
+            if (user.esGerente) return 'dashboard';
+            if (user.puedeLlenar) return 'asignar';
+            return 'dashboard';
+        }
+
+        function formatPhonePeru(raw) {
+            const digits = String(raw || '').replace(/\D/g, '');
+            if (!digits) return '';
+            return digits.startsWith('51') ? digits : ('51' + digits);
+        }
+
+        function persistSession(sessObj, mantener) {
+            state.session = sessObj;
+            if (mantener) {
+                safeStorage.set(localStorage, 'crediban_recibos_prod_session', JSON.stringify(sessObj));
+                safeStorage.remove(sessionStorage, 'crediban_recibos_prod_session');
+            } else {
+                safeStorage.set(sessionStorage, 'crediban_recibos_prod_session', JSON.stringify(sessObj));
+                safeStorage.remove(localStorage, 'crediban_recibos_prod_session');
+            }
+        }
+
+        function clearSession() {
+            state.session = null;
+            safeStorage.remove(localStorage, 'crediban_recibos_prod_session');
+            safeStorage.remove(sessionStorage, 'crediban_recibos_prod_session');
+        }
+
+        function showToast(msg, type = 'success') {
+            state.toast = { msg, type };
+            render();
+            setTimeout(() => { state.toast = null; render(); }, 3500);
+        }
+
+        function getFechaCorta() {
+            const f = new Date();
+            return f.toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' ' +
+                   f.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function parseDateString(dateStr) {
             if (!dateStr || dateStr === '-') return null;
-            const [datePart] = dateStr.split(' ');
+            const [datePart] = String(dateStr).split(' ');
             const [d, m, y] = datePart.split('/');
             if (!d || !m || !y) return null;
-            const fullYear = 2000 + parseInt(y, 10);
-            return new Date(fullYear, parseInt(m, 10)-1, parseInt(d, 10)).getTime();
-        };
+            return new Date(2000 + parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10)).getTime();
+        }
 
-        function SistemaRecibos() {
-            // ==========================================
-            // ESTADO DE LOGIN / PANTALLA DE BLOQUEO
-            // ==========================================
-            const [isLoggedIn, setIsLoggedIn] = React.useState(() => {
-                return sessionStorage.getItem('crediban_recibos_logged_in') === 'true';
+        // Llamada segura al Backend con cierre automático si el usuario fue deshabilitado en el Script Maestro
+        async function callApi(payload) {
+            const resp = await fetch(_endpoint(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify({ ...payload, appKey: _appKey() })
             });
-            const [passInput, setPassInput] = React.useState('');
-            const [loginError, setLoginError] = React.useState(false);
+            const data = await resp.json();
+            if (data && data.status === 'error' && (data.code === 'USER_DISABLED' || data.code === 'SESSION_EXPIRED' || data.code === 'NO_PERMISSION')) {
+                clearSession();
+                state.loginError = data.message || "Tu acceso fue revocado.";
+                state.recibos = [];
+                state.asesores = [];
+                state.clientes = [];
+                render();
+            }
+            return data;
+        }
 
-            const verificarClave = (e) => {
-                e.preventDefault();
-                if (passInput === "CREDICAJA123") {
-                    sessionStorage.setItem('crediban_recibos_logged_in', 'true');
-                    setIsLoggedIn(true);
-                } else {
-                    setLoginError(true);
-                }
-            };
+        // ====================================================================
+        // MENSAJES WHATSAPP CON NEGRITAS Y CITAS
+        // ====================================================================
+        function construirMensajeAsesor(asesorNombre) {
+            const lista = getFilteredRecibos().filter(r => r.asesor === asesorNombre).sort((a, b) => a.numero - b.numero);
+            const entregados = lista.length;
+            const cobrados = lista.filter(r => r.estado === 'Cobrado');
+            const anulados = lista.filter(r => r.estado === 'Anulado');
+            const perdidos = lista.filter(r => r.estado === 'Perdido / Inubicado');
+            const pendientes = lista.filter(r => r.estado === 'En Campo');
+            const devueltos = cobrados.length + anulados.length + perdidos.length;
+            const totalSoles = cobrados.reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+            const periodo = state.filterTimeMode === 'Todos' ? 'Historial General' :
+                            state.filterTimeMode === 'Dia' ? `Día ${state.dateDay}` :
+                            state.filterTimeMode === 'Mes' ? `Mes ${state.dateMonth}` :
+                            `Del ${state.dateStart} al ${state.dateEnd}`;
 
-            // Estados de la App
-            const [activeTab, setActiveTab] = React.useState('dashboard');
-            
-            const [recibos, setRecibos] = React.useState(() => {
-                const guardado = localStorage.getItem('crediban_recibos');
-                return guardado ? JSON.parse(guardado) : [];
-            });
+            let msg = `🟢 *CREDIBAN PERÚ — CONTROL DE RECIBOS*\n`;
+            msg += `📍 *Sede:* ${state.sedeActiva}  |  📅 *Fecha:* ${getFechaCorta()}\n`;
+            msg += `👤 *Asesor:* ${asesorNombre}\n`;
+            msg += `🔎 *Periodo:* ${periodo}\n\n`;
 
-            const [asesores, setAsesores] = React.useState(() => {
-                const guardadoAsesores = localStorage.getItem('crediban_asesores');
-                return guardadoAsesores ? JSON.parse(guardadoAsesores) : [];
-            });
-            const [nuevoAsesor, setNuevoAsesor] = React.useState('');
+            msg += `> 📊 *RESUMEN DE TALONARIOS*\n`;
+            msg += `> • Total entregados: *${entregados}*\n`;
+            msg += `> • Ya devueltos / rendidos: *${devueltos}* (Cobrados: *${cobrados.length}* | Anulados: *${anulados.length}* | Perdidos: *${perdidos.length}*)\n`;
+            msg += `> • Faltan devolver (En Campo): *${pendientes.length}*\n`;
+            msg += `> • Monto rendido en caja: *S/ ${totalSoles.toFixed(2)}*\n\n`;
 
-            // Estados de Formularios
-            const [formAsignar, setFormAsignar] = React.useState({ asesor: '', inicio: '', fin: '' });
-            const [formRendir, setFormRendir] = React.useState({ numeroBusqueda: '', cliente: '', monto: '' });
-            const [reciboEncontrado, setReciboEncontrado] = React.useState(null);
-
-            // Filtros Core
-            const [searchTerm, setSearchTerm] = React.useState('');
-            const [filterAsesor, setFilterAsesor] = React.useState('Todos');
-
-            // NUEVOS CONTROLES DE FECHA AVANZADOS
-            const [filterTimeMode, setFilterTimeMode] = React.useState('Todos'); // 'Todos', 'Dia', 'Mes', 'Rango'
-            
-            const hoy = new Date();
-            const hoyStr = hoy.toISOString().split('T')[0];
-            const mesStr = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
-            
-            const [dateDay, setDateDay] = React.useState(hoyStr);
-            const [dateMonth, setDateMonth] = React.useState(mesStr);
-            const [dateStart, setDateStart] = React.useState(hoyStr);
-            const [dateEnd, setDateEnd] = React.useState(hoyStr);
-
-            // Estado de Edición
-            const [editingRecibo, setEditingRecibo] = React.useState(null);
-
-            React.useEffect(() => { localStorage.setItem('crediban_recibos', JSON.stringify(recibos)); }, [recibos]);
-            React.useEffect(() => { localStorage.setItem('crediban_asesores', JSON.stringify(asesores)); }, [asesores]);
-
-            const getFechaCorta = () => {
-                const f = new Date();
-                return f.toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' ' + 
-                       f.toLocaleTimeString('es-PE', { hour: '2-digit', minute:'2-digit' });
-            };
-
-            // ==========================================
-            // LÓGICA DE FILTRADO (CON BUSCADOR DE FECHAS AVANZADO)
-            // ==========================================
-            const getFilteredRecibos = () => {
-                return recibos.filter(r => {
-                    // Filtro Búsqueda
-                    const term = searchTerm.toLowerCase();
-                    const matchSearch = r.numero.toString().includes(term) || r.cliente.toLowerCase().includes(term) || r.asesor.toLowerCase().includes(term);
-                    
-                    // Filtro Asesor
-                    const matchAsesor = filterAsesor === 'Todos' || r.asesor === filterAsesor;
-                    
-                    // Filtro Fechas
-                    let matchTime = true;
-                    if (filterTimeMode !== 'Todos') {
-                        const tSalida = parseDateString(r.fechaSalida);
-                        const tIngreso = parseDateString(r.fechaIngreso);
-
-                        if (filterTimeMode === 'Dia' && dateDay) {
-                            const [y, m, d] = dateDay.split('-');
-                            const targetT = new Date(parseInt(y), parseInt(m)-1, parseInt(d)).getTime();
-                            matchTime = (tSalida === targetT || tIngreso === targetT);
-                        } 
-                        else if (filterTimeMode === 'Mes' && dateMonth) {
-                            const [y, m] = dateMonth.split('-');
-                            const targetY = parseInt(y);
-                            const targetM = parseInt(m) - 1;
-                            
-                            const checkMonth = (timestamp) => {
-                                if (!timestamp) return false;
-                                const date = new Date(timestamp);
-                                return date.getFullYear() === targetY && date.getMonth() === targetM;
-                            };
-                            matchTime = (checkMonth(tSalida) || checkMonth(tIngreso));
-                        } 
-                        else if (filterTimeMode === 'Rango' && dateStart && dateEnd) {
-                            const [sy, sm, sd] = dateStart.split('-');
-                            const [ey, em, ed] = dateEnd.split('-');
-                            const startT = new Date(parseInt(sy), parseInt(sm)-1, parseInt(sd)).getTime();
-                            const endT = new Date(parseInt(ey), parseInt(em)-1, parseInt(ed)).getTime();
-                            
-                            const checkRange = (timestamp) => {
-                                if (!timestamp) return false;
-                                return (timestamp >= startT && timestamp <= endT);
-                            };
-                            matchTime = (checkRange(tSalida) || checkRange(tIngreso));
-                        }
-                    }
-
-                    return matchSearch && matchAsesor && matchTime;
-                }).sort((a,b) => b.numero - a.numero);
-            };
-
-            const filteredRecibos = getFilteredRecibos();
-            const totalEnCampo = filteredRecibos.filter(r => r.estado === 'En Campo').length;
-            const totalCobrados = filteredRecibos.filter(r => r.estado === 'Cobrado').length;
-            const dineroRecaudado = filteredRecibos.filter(r => r.estado === 'Cobrado').reduce((acc, r) => acc + r.monto, 0);
-
-            // ==========================================
-            // LÓGICA DE EDICIÓN
-            // ==========================================
-            const handleSaveEdit = (e) => {
-                e.preventDefault();
-                setRecibos(recibos.map(r => {
-                    if (r.numero === editingRecibo.numero) {
-                        let nuevaFechaIngreso = editingRecibo.fechaIngreso;
-                        if (editingRecibo.estado !== 'En Campo' && (nuevaFechaIngreso === '-' || !nuevaFechaIngreso)) {
-                            nuevaFechaIngreso = getFechaCorta();
-                        }
-                        if (editingRecibo.estado === 'En Campo') {
-                            nuevaFechaIngreso = '-';
-                        }
-                        return { 
-                            ...r, 
-                            cliente: editingRecibo.cliente.toUpperCase(), 
-                            monto: parseFloat(editingRecibo.monto) || 0,
-                            estado: editingRecibo.estado,
-                            fechaIngreso: nuevaFechaIngreso
-                        };
-                    }
-                    return r;
-                }));
-                setEditingRecibo(null);
-            };
-
-            // ==========================================
-            // GENERACIÓN DE PDF
-            // ==========================================
-            const generarPDF = () => {
-                if (filteredRecibos.length === 0) {
-                    alert("No hay datos para generar el reporte con los filtros actuales.");
-                    return;
-                }
-                
-                const { jsPDF } = window.jspdf;
-                const doc = new jsPDF('p');
-                const fechaActual = getFechaCorta();
-                
-                let filtroTexto = filterTimeMode === 'Todos' ? 'Todo el Historial' :
-                                  filterTimeMode === 'Dia' ? `Día: ${dateDay}` :
-                                  filterTimeMode === 'Mes' ? `Mes: ${dateMonth}` :
-                                  `Rango: ${dateStart} al ${dateEnd}`;
-
-                const drawTable = (data, title, startY) => {
-                    doc.setFontSize(14);
-                    doc.setTextColor(22, 163, 74);
-                    doc.text(title, 14, startY);
-                    
-                    const tableData = data.map(r => [
-                        r.numero, r.asesor, r.estado, r.cliente, `S/ ${r.monto.toFixed(2)}`, r.fechaSalida, r.fechaIngreso !== '-' ? r.fechaIngreso.split(' ')[0] : '-'
-                    ]);
-
-                    doc.autoTable({
-                        startY: startY + 5,
-                        head: [['N°', 'Asesor', 'Estado', 'Cliente', 'Monto', 'F. Salida', 'F. Ingreso']],
-                        body: tableData,
-                        theme: 'grid',
-                        headStyles: { fillColor: [22, 163, 74] },
-                        styles: { fontSize: 8 },
-                        margin: { top: 15 }
-                    });
-                };
-
-                if (filterAsesor === 'Todos') {
-                    doc.setFontSize(18);
-                    doc.setTextColor(40);
-                    doc.text("Reporte General de Recibos - CREDIBAN", 14, 20);
-                    doc.setFontSize(10);
-                    doc.text(`Fecha de emisión: ${fechaActual}`, 14, 26);
-                    doc.text(`Filtro de Tiempo: ${filtroTexto}`, 14, 32);
-                    
-                    doc.setFontSize(12);
-                    doc.text(`Resumen Global:`, 14, 42);
-                    doc.setFontSize(10);
-                    doc.text(`• Total Cobrados: ${totalCobrados} | Recaudado: S/ ${dineroRecaudado.toFixed(2)}`, 14, 48);
-                    doc.text(`• Recibos Pendientes (En Campo): ${totalEnCampo}`, 14, 54);
-
-                    drawTable(filteredRecibos, "Historial Global", 65);
-
-                    const asesoresUnicos = [...new Set(filteredRecibos.map(r => r.asesor))];
-                    asesoresUnicos.forEach(asesorName => {
-                        const dataAsesor = filteredRecibos.filter(r => r.asesor === asesorName);
-                        if(dataAsesor.length > 0){
-                            doc.addPage();
-                            const cobradosAsesor = dataAsesor.filter(r => r.estado === 'Cobrado');
-                            const montoAsesor = cobradosAsesor.reduce((acc, r) => acc + r.monto, 0);
-                            
-                            doc.setFontSize(16);
-                            doc.setTextColor(40);
-                            doc.text(`Reporte Individual: ${asesorName}`, 14, 20);
-                            doc.setFontSize(10);
-                            doc.text(`Recaudado: S/ ${montoAsesor.toFixed(2)} (${cobradosAsesor.length} recibos)`, 14, 28);
-                            
-                            drawTable(dataAsesor, "Detalle de Recibos", 38);
-                        }
-                    });
-                } else {
-                    doc.setFontSize(18);
-                    doc.setTextColor(40);
-                    doc.text(`Reporte de Recibos: ${filterAsesor}`, 14, 20);
-                    doc.setFontSize(10);
-                    doc.text(`Fecha de emisión: ${fechaActual} | Filtro: ${filtroTexto}`, 14, 26);
-                    doc.text(`Resumen: ${totalCobrados} cobrados | Recaudado: S/ ${dineroRecaudado.toFixed(2)}`, 14, 32);
-                    
-                    drawTable(filteredRecibos, "Detalle de Recibos", 45);
-                }
-
-                doc.save(`Reporte_Recibos_${filterAsesor}_${fechaActual.replace(/\//g, '-').replace(/:/g, '')}.pdf`);
-            };
-
-            // ==========================================
-            // FUNCIONES BASE RESTANTES
-            // ==========================================
-            const handleRestaurarCSV = (e) => {
-                const file = e.target.files[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = (evt) => {
-                    const lines = evt.target.result.split('\n');
-                    const nuevosRecibos = [];
-                    const nuevosAsesores = new Set(asesores);
-                    for (let i = 1; i < lines.length; i++) {
-                        const line = lines[i].trim();
-                        if (!line) continue;
-                        const cols = parseCSVLineSafe(line, ',');
-                        if (cols.length >= 7) {
-                            const num = parseInt(cols[0]);
-                            const monto = parseFloat(cols[5]);
-                            if (!isNaN(num)) {
-                                nuevosRecibos.push({
-                                    numero: num, asesor: cols[1].toUpperCase(), estado: cols[2],
-                                    fechaSalida: cols[3], cliente: cols[4], monto: isNaN(monto) ? 0 : monto, fechaIngreso: cols[6]
-                                });
-                                nuevosAsesores.add(cols[1].toUpperCase());
-                            }
-                        }
-                    }
-                    if (nuevosRecibos.length > 0) {
-                        setRecibos(nuevosRecibos); setAsesores(Array.from(nuevosAsesores).sort());
-                        alert(`✅ Sistema restaurado. ${nuevosRecibos.length} recibos recuperados.`); setActiveTab('dashboard');
-                    } else alert("❌ No se pudo leer el archivo.");
-                };
-                reader.readAsText(file); e.target.value = null; 
-            };
-
-            const borrarTodo = () => {
-                if(confirm("⚠️ ADVERTENCIA: ¿Estás seguro de BORRAR TODOS LOS RECIBOS?")){ setRecibos([]); setActiveTab('dashboard'); }
-            };
-
-            const exportarExcel = () => {
-                if (recibos.length === 0) return alert("No hay datos para exportar.");
-                let csv = "\uFEFFNúmero,Asesor,Estado,Fecha Salida,Cliente,Monto,Fecha Ingreso\n";
-                recibos.sort((a,b) => b.numero - a.numero).forEach(r => {
-                    csv += `${r.numero},${r.asesor},${r.estado},"${r.fechaSalida}","${r.cliente}",${r.monto},"${r.fechaIngreso}"\n`;
-                });
-                const link = document.createElement("a");
-                link.setAttribute("href", URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })));
-                link.setAttribute("download", `Backup_Recibos.csv`);
-                link.click();
-            };
-
-            const handleAgregarAsesor = (e) => {
-                e.preventDefault();
-                const nom = nuevoAsesor.trim().toUpperCase();
-                if (!nom || asesores.includes(nom)) return;
-                setAsesores([...asesores, nom].sort()); setNuevoAsesor('');
-            };
-
-            const handleAsignar = (e) => {
-                e.preventDefault();
-                const inicio = parseInt(formAsignar.inicio), fin = parseInt(formAsignar.fin);
-                if (!formAsignar.asesor || isNaN(inicio) || isNaN(fin) || inicio > fin) return;
-                if (recibos.some(r => r.numero >= inicio && r.numero <= fin)) return alert("❌ Error: Rango ya registrado.");
-                
-                const nuevos = [];
-                const fecha = getFechaCorta();
-                for (let i = inicio; i <= fin; i++) nuevos.push({ numero: i, asesor: formAsignar.asesor, estado: 'En Campo', fechaSalida: fecha, cliente: '-', monto: 0, fechaIngreso: '-' });
-                setRecibos([...recibos, ...nuevos]); setFormAsignar({ asesor: '', inicio: '', fin: '' });
-                alert(`✅ Asignados ${nuevos.length} recibos.`);
-            };
-
-            const handleRendir = (e) => {
-                e.preventDefault();
-                if (!reciboEncontrado) return;
-                const monto = parseFloat(formRendir.monto);
-                const cli = formRendir.cliente.trim().toUpperCase();
-                if (!cli || isNaN(monto) || monto <= 0) return;
-
-                setRecibos(recibos.map(r => r.numero === reciboEncontrado.numero ? { ...r, estado: 'Cobrado', cliente: cli, monto: monto, fechaIngreso: getFechaCorta() } : r));
-                setFormRendir({ numeroBusqueda: '', cliente: '', monto: '' }); setReciboEncontrado(null);
-                alert("✅ Rendido correctamente.");
-            };
-
-            // ==========================================
-            // RENDER: PANTALLA DE BLOQUEO O APLICACIÓN
-            // ==========================================
-            if (!isLoggedIn) {
-                return (
-                    <div className="fixed inset-0 bg-[#f3f4f6] flex items-center justify-center z-50 p-4">
-                        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md text-center border-t-4 border-[#16a34a]">
-                            
-                            {/* Logo CREDIBAN */}
-                            <div className="w-20 h-auto mx-auto mb-4 flex justify-center items-center">
-                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 240" className="w-full h-full">
-                                    <g fill="#59B447">
-                                        <rect x="90" y="8" width="24" height="15" rx="7.5"/>
-                                        <rect x="71" y="33" width="61" height="15" rx="7.5"/>
-                                        <rect x="50" y="58" width="74" height="15" rx="7.5"/>
-                                        <rect x="31" y="83" width="75" height="15" rx="7.5"/>
-                                        <rect x="24" y="108" width="63" height="15" rx="7.5"/>
-                                        <rect x="37" y="133" width="24" height="15" rx="7.5"/>
-                                        <path d="M143 55 C141 78 130 95 111 107 C96 117 81 122 72 134 C62 147 63 166 70 181 C76 195 87 208 97 216 C107 201 118 189 131 177 C144 166 157 156 164 141 C173 123 173 104 168 89 C164 74 156 62 143 55 Z"/>
-                                    </g>
-                                </svg>
-                            </div>
-                            
-                            <h2 className="text-2xl font-bold text-gray-800 tracking-tight">Acceso al Sistema</h2>
-                            <p className="text-sm text-gray-500 mb-8 mt-1">Control de Recibos - CREDIBAN PERÚ</p>
-
-                            <form onSubmit={verificarClave} className="space-y-4">
-                                <input 
-                                    type="password" 
-                                    placeholder="Ingrese la contraseña" 
-                                    value={passInput} 
-                                    onChange={e => {setPassInput(e.target.value); setLoginError(false);}}
-                                    className="w-full px-4 py-3 border-2 border-[#16a34a] rounded-xl focus:outline-none focus:ring-4 focus:ring-[#16a34a]/30 text-center text-lg tracking-widest transition-all" 
-                                />
-                                
-                                <button 
-                                    type="submit" 
-                                    className="w-full bg-[#16a34a] hover:bg-green-700 text-white font-bold py-3 rounded-xl transition-colors shadow-md">
-                                    Ingresar al Panel
-                                </button>
-                                
-                                {loginError && (
-                                    <p className="text-red-500 text-sm font-semibold pt-2">Contraseña incorrecta, intente de nuevo.</p>
-                                )}
-                            </form>
-                        </div>
-                    </div>
-                );
+            if (pendientes.length > 0) {
+                msg += `🟡 *RECIBOS PENDIENTES POR DEVOLVER (${pendientes.length}):*\n`;
+                pendientes.forEach(r => { msg += `> • *Recibo N° ${r.numero}* — Entregado el ${r.fechaSalida}\n`; });
+                msg += `\n`;
+            } else {
+                msg += `✅ *Sin recibos pendientes en campo.* ¡Gracias por tu puntualidad!\n\n`;
             }
 
-            return (
-                <div className="min-h-screen">
-                    {/* MODAL DE EDICIÓN */}
-                    {editingRecibo && (
-                        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
-                            <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border-t-4 border-blue-500">
-                                <h3 className="text-xl font-bold text-gray-800 mb-4">✏️ Editar Recibo N° {editingRecibo.numero}</h3>
-                                <form onSubmit={handleSaveEdit} className="space-y-4">
+            if (cobrados.length > 0) {
+                msg += `🟢 *RECIBOS YA DEVUELTOS — COBRADOS (${cobrados.length}):*\n`;
+                cobrados.forEach(r => {
+                    msg += `• *N° ${r.numero}* | ${maskClientName(r.cliente)} | *S/ ${(parseFloat(r.monto) || 0).toFixed(2)}* _(${r.fechaIngreso})_\n`;
+                });
+                msg += `\n`;
+            }
+
+            if (anulados.length > 0 || perdidos.length > 0) {
+                msg += `⚠️ *OTRAS INCIDENCIAS:*\n`;
+                anulados.forEach(r => { msg += `• *N° ${r.numero}* — _Anulado_ (${r.fechaIngreso})\n`; });
+                perdidos.forEach(r => { msg += `• *N° ${r.numero}* — _Perdido / Inubicado_ (${r.fechaIngreso})\n`; });
+                msg += `\n`;
+            }
+
+            msg += `_Por favor, regularizar los recibos pendientes en ventanilla de Caja. — Área de Caja CREDIBAN_`;
+            return msg;
+        }
+
+        function construirMensajeGerencia() {
+            const lista = getFilteredRecibos();
+            const entregados = lista.length;
+            const cobrados = lista.filter(r => r.estado === 'Cobrado');
+            const pendientes = lista.filter(r => r.estado === 'En Campo');
+            const anulados = lista.filter(r => r.estado === 'Anulado');
+            const perdidos = lista.filter(r => r.estado === 'Perdido / Inubicado');
+            const recaudado = cobrados.reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+            const baseRend = cobrados.length + pendientes.length;
+            const tasa = baseRend > 0 ? Math.round((cobrados.length / baseRend) * 100) : 0;
+            const periodo = state.filterTimeMode === 'Todos' ? 'Historial General' :
+                            state.filterTimeMode === 'Dia' ? `Día ${state.dateDay}` :
+                            state.filterTimeMode === 'Mes' ? `Mes ${state.dateMonth}` :
+                            `Del ${state.dateStart} al ${state.dateEnd}`;
+
+            let msg = `👑 *REPORTE EJECUTIVO DE RECIBOS — CREDIBAN PERÚ*\n`;
+            msg += `📍 *Sede:* ${state.sedeActiva}  |  📅 *Emisión:* ${getFechaCorta()}\n`;
+            msg += `🔎 *Filtro:* ${periodo}  |  👤 *Reporta:* ${state.session.user.nombreCompleto}\n\n`;
+
+            msg += `> 💼 *CONSOLIDADO GLOBAL DE CAJA*\n`;
+            msg += `> • Total recibos emitidos: *${entregados}*\n`;
+            msg += `> • Cobrados y rendidos: *${cobrados.length}* (*${tasa}%* efectividad)\n`;
+            msg += `> • Pendientes en campo: *${pendientes.length}*\n`;
+            msg += `> • Anulados: *${anulados.length}*  |  Perdidos/Inubicados: *${perdidos.length}*\n`;
+            msg += `> • *TOTAL RECAUDADO: S/ ${recaudado.toFixed(2)}*\n\n`;
+
+            const asesoresUnicos = [...new Set(lista.map(r => r.asesor))].sort();
+            if (asesoresUnicos.length > 0) {
+                msg += `📋 *DESGLOSE POR ASESOR:*\n`;
+                asesoresUnicos.forEach(a => {
+                    const sub = lista.filter(r => r.asesor === a);
+                    const subCob = sub.filter(r => r.estado === 'Cobrado');
+                    const subPen = sub.filter(r => r.estado === 'En Campo');
+                    const subPer = sub.filter(r => r.estado === 'Perdido / Inubicado');
+                    const subSoles = subCob.reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+                    const numsPen = subPen.map(x => '#' + x.numero).join(', ');
+                    msg += `> 👤 *${a}*\n`;
+                    msg += `> Entregados: *${sub.length}* | Cobrados: *${subCob.length}* (*S/ ${subSoles.toFixed(2)}*) | Faltan: *${subPen.length}*${subPer.length ? ` | Perdidos: *${subPer.length}*` : ''}\n`;
+                    if (subPen.length > 0) msg += `> _Pendientes:_ ${numsPen}\n`;
+                    msg += `\n`;
+                });
+            }
+
+            msg += `_Generado automáticamente desde Control de Recibos CREDIBAN._`;
+            return msg;
+        }
+
+        function renderWhatsAppPreviewHTML(text) {
+            return String(text || '').split('\n').map(line => {
+                const isQuote = line.startsWith('> ');
+                const cleanLine = isQuote ? line.slice(2) : line;
+                let html = esc(cleanLine)
+                    .replace(/\*([^*]+)\*/g, '<strong class="font-bold text-slate-900">$1</strong>')
+                    .replace(/_([^_]+)_/g, '<em class="italic text-slate-600">$1</em>');
+                if (isQuote) return `<div class="wa-quote text-xs leading-relaxed">${html}</div>`;
+                if (!html.trim()) return '<div class="h-2"></div>';
+                return `<div class="text-xs leading-relaxed text-slate-800">${html}</div>`;
+            }).join('');
+        }
+
+        function abrirModalWhatsAppAsesor(asesorNombre) {
+            const info = (state.asesoresInfo || []).find(a => a.nombre === asesorNombre);
+            state.waModal = {
+                tipo: 'asesor',
+                titulo: `Reporte WhatsApp — ${asesorNombre}`,
+                destinatario: asesorNombre,
+                celular: info ? info.celular : '',
+                mensaje: construirMensajeAsesor(asesorNombre),
+                opcionesDestinatario: []
+            };
+            render();
+        }
+
+        function abrirModalWhatsAppGerencia() {
+            const gerentes = state.gerentesInfo || [];
+            const primero = gerentes[0] || { nombre: 'GERENCIA GENERAL', celular: '' };
+            state.waModal = {
+                tipo: 'gerencia',
+                titulo: `Reporte Ejecutivo para Gerencia (${state.sedeActiva})`,
+                destinatario: primero.nombre,
+                celular: primero.celular || '',
+                mensaje: construirMensajeGerencia(),
+                opcionesDestinatario: gerentes
+            };
+            render();
+        }
+
+        function copiarTextoSeguro(texto) {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(texto).then(() => showToast("Mensaje copiado al portapapeles.")).catch(() => fallbackCopy(texto));
+            } else fallbackCopy(texto);
+        }
+
+        function fallbackCopy(texto) {
+            const ta = document.createElement('textarea');
+            ta.value = texto; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            try { document.execCommand('copy'); showToast("Mensaje copiado al portapapeles."); }
+            catch (e) { showToast("No se pudo copiar automáticamente.", "error"); }
+            document.body.removeChild(ta);
+        }
+
+        function logoSVG(sizeClass) {
+            return `
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 240" class="${sizeClass}">
+                    <g fill="#59B447">
+                        <rect x="90" y="8" width="24" height="15" rx="7.5"/>
+                        <rect x="71" y="33" width="61" height="15" rx="7.5"/>
+                        <rect x="50" y="58" width="74" height="15" rx="7.5"/>
+                        <rect x="31" y="83" width="75" height="15" rx="7.5"/>
+                        <rect x="24" y="108" width="63" height="15" rx="7.5"/>
+                        <rect x="37" y="133" width="24" height="15" rx="7.5"/>
+                        <path d="M143 55 C141 78 130 95 111 107 C96 117 81 122 72 134 C62 147 63 166 70 181 C76 195 87 208 97 216 C107 201 118 189 131 177 C144 166 157 156 164 141 C173 123 173 104 168 89 C164 74 156 62 143 55 Z"/>
+                    </g>
+                </svg>
+            `;
+        }
+
+        function createCredibanLogoDataURL() {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = 180; canvas.height = 240;
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#59B447';
+                const drawPill = (x, y, w, h, r) => {
+                    ctx.beginPath();
+                    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y);
+                    ctx.quadraticCurveTo(x + w, y, x + w, y + r); ctx.lineTo(x + w, y + h - r);
+                    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
+                    ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r);
+                    ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath(); ctx.fill();
+                };
+                drawPill(90, 8, 24, 15, 7.5); drawPill(71, 33, 61, 15, 7.5);
+                drawPill(50, 58, 74, 15, 7.5); drawPill(31, 83, 75, 15, 7.5);
+                drawPill(24, 108, 63, 15, 7.5); drawPill(37, 133, 24, 15, 7.5);
+                ctx.beginPath();
+                ctx.moveTo(143, 55);
+                ctx.bezierCurveTo(141, 78, 130, 95, 111, 107);
+                ctx.bezierCurveTo(96, 117, 81, 122, 72, 134);
+                ctx.bezierCurveTo(62, 147, 63, 166, 70, 181);
+                ctx.bezierCurveTo(76, 195, 87, 208, 97, 216);
+                ctx.bezierCurveTo(107, 201, 118, 189, 131, 177);
+                ctx.bezierCurveTo(144, 166, 157, 156, 164, 141);
+                ctx.bezierCurveTo(173, 123, 173, 104, 168, 89);
+                ctx.bezierCurveTo(164, 74, 156, 62, 143, 55);
+                ctx.closePath(); ctx.fill();
+                return canvas.toDataURL('image/png');
+            } catch (e) { return null; }
+        }
+
+        function getFilteredRecibos() {
+            return (state.recibos || []).filter(r => {
+                const searchableRow = `${r.numero} ${r.asesor} ${r.estado} ${r.cliente}`;
+                const matchSearch = matchesAllTokens(searchableRow, state.searchTerm);
+                const matchAsesor = state.filterAsesor === 'Todos' || r.asesor === state.filterAsesor;
+                const matchEstado = state.filterEstado === 'Todos' || r.estado === state.filterEstado;
+
+                let matchTime = true;
+                if (state.filterTimeMode !== 'Todos') {
+                    const tSalida = parseDateString(r.fechaSalida);
+                    const tIngreso = parseDateString(r.fechaIngreso);
+                    if (state.filterTimeMode === 'Dia' && state.dateDay) {
+                        const [y, m, d] = state.dateDay.split('-');
+                        const targetT = new Date(parseInt(y), parseInt(m) - 1, parseInt(d)).getTime();
+                        matchTime = (tSalida === targetT || tIngreso === targetT);
+                    } else if (state.filterTimeMode === 'Mes' && state.dateMonth) {
+                        const [y, m] = state.dateMonth.split('-');
+                        const tY = parseInt(y), tM = parseInt(m) - 1;
+                        const chk = ts => ts ? (new Date(ts).getFullYear() === tY && new Date(ts).getMonth() === tM) : false;
+                        matchTime = chk(tSalida) || chk(tIngreso);
+                    } else if (state.filterTimeMode === 'Rango' && state.dateStart && state.dateEnd) {
+                        const [sy, sm, sd] = state.dateStart.split('-');
+                        const [ey, em, ed] = state.dateEnd.split('-');
+                        const sT = new Date(parseInt(sy), parseInt(sm) - 1, parseInt(sd)).getTime();
+                        const eT = new Date(parseInt(ey), parseInt(em) - 1, parseInt(ed)).getTime();
+                        const chk = ts => ts ? (ts >= sT && ts <= eT) : false;
+                        matchTime = chk(tSalida) || chk(tIngreso);
+                    }
+                }
+                return matchSearch && matchAsesor && matchEstado && matchTime;
+            }).sort((a, b) => b.numero - a.numero);
+        }
+
+        // ====================================================================
+        // ACCIONES DE PRODUCCIÓN (CONECTADAS A CODE.GS)
+        // ====================================================================
+        async function doLogin(usuario, clave, mantener) {
+            state.loginError = '';
+            const uClean = usuario.trim().toUpperCase();
+            const cClean = clave.trim();
+
+            if (!uClean || !cClean) {
+                state.loginError = "Ingresa tu usuario y contraseña.";
+                render();
+                return;
+            }
+
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'login', usuario: uClean, clave: cClean });
+                if (res.status === 'ok') {
+                    persistSession({ token: res.token, user: res.user, sedeActiva: res.sedeActiva, sedesDisponibles: res.sedesDisponibles }, mantener);
+                    state.sedeActiva = res.sedeActiva;
+                    state.sedesDisponibles = res.sedesDisponibles || [res.sedeActiva];
+                    state.recibos = res.data || [];
+                    state.asesores = res.asesores || [];
+                    state.asesoresInfo = res.asesoresInfo || (res.asesores || []).map(n => ({ nombre: n, celular: '' }));
+                    state.gerentesInfo = res.gerentesInfo || [];
+                    state.clientes = res.clientes || [];
+                    state.activeTab = getDefaultTabForUser(res.user);
+                    showToast(`Bienvenido, ${res.user.nombreCompleto || res.user.usuario}`);
+                } else {
+                    state.loginError = res.message || "Error al iniciar sesión.";
+                }
+            } catch (err) {
+                state.loginError = err.message || "No se pudo conectar con Google Sheets. Verifica la URL del Backend.";
+            } finally {
+                state.isLoading = false; render();
+            }
+        }
+
+        async function doLogout() {
+            if (state.session?.token) {
+                try { await callApi({ action: 'logout', token: state.session.token }); } catch (e) {}
+            }
+            clearSession();
+            state.recibos = []; state.asesores = []; state.asesoresInfo = []; state.clientes = [];
+            render();
+        }
+
+        async function cambiarSede(nuevaSede) {
+            state.sedeActiva = nuevaSede;
+            state.reciboEncontrado = null;
+            state.rendirClienteSeleccionado = null;
+            state.rendirClienteSearch = '';
+            state.filterAsesor = 'Todos';
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'getData', token: state.session.token, usuario: state.session.user.usuario, sede: nuevaSede });
+                if (res.status === 'ok') {
+                    state.recibos = res.data || [];
+                    state.asesores = res.asesores || [];
+                    state.asesoresInfo = res.asesoresInfo || (res.asesores || []).map(n => ({ nombre: n, celular: '' }));
+                    state.gerentesInfo = res.gerentesInfo || [];
+                    state.clientes = res.clientes || [];
+                } else showToast(res.message || "Error al cargar sede.", "error");
+            } catch (e) { showToast("Error de conexión al cambiar de sede.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function registrarClienteDetallado(primerNombre, segundoNombre, apellidoPaterno, apellidoMaterno, dni) {
+            const p1 = primerNombre.trim().toUpperCase().replace(/\s+/g, ' ');
+            const p2 = segundoNombre.trim().toUpperCase().replace(/\s+/g, ' ');
+            const a1 = apellidoPaterno.trim().toUpperCase().replace(/\s+/g, ' ');
+            const a2 = apellidoMaterno.trim().toUpperCase().replace(/\s+/g, ' ');
+            const doc = dni.trim() || '-';
+            if (!p1 || !a1) { showToast("Primer nombre y apellido paterno son obligatorios.", "error"); return; }
+
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({
+                    action: 'registrarCliente', token: state.session.token, usuario: state.session.user.usuario,
+                    sede: state.sedeActiva, primerNombre: p1, segundoNombre: p2, apellidoPaterno: a1, apellidoMaterno: a2, dni: doc
+                });
+                if (res.status === 'ok') {
+                    state.clientes = res.clientes || [];
+                    if (res.clienteCreado) {
+                        state.rendirClienteSeleccionado = res.clienteCreado;
+                        state.rendirClienteSearch = maskClientObjOrString(res.clienteCreado);
+                    }
+                    state.rendirShowSugerencias = false;
+                    state.showClienteModal = false;
+                    showToast("Cliente registrado correctamente.");
+                } else showToast(res.message, "error");
+            } catch (e) { showToast("Error al registrar cliente.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function asignarRango(asesor, inicioStr, finStr) {
+            const inicio = parseInt(inicioStr, 10);
+            const fin = parseInt(finStr, 10);
+            if (!asesor || isNaN(inicio) || isNaN(fin) || inicio > fin) { showToast("Verifica el asesor y el rango.", "error"); return; }
+
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'asignarRango', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, asesor, inicio, fin });
+                if (res.status === 'ok') {
+                    state.recibos = res.data || [];
+                    state.asigPreviewInicio = ''; state.asigPreviewFin = '';
+                    showToast(res.message);
+                } else showToast(res.message, "error");
+            } catch (e) { showToast("Error al guardar en Google Sheets.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function rendirRecibo(montoRaw, estadoDestino = 'Cobrado') {
+            if (!state.reciboEncontrado) return;
+            const clienteNombre = estadoDestino === 'Cobrado' ? (state.rendirClienteSeleccionado ? state.rendirClienteSeleccionado.nombre : '') : '-';
+            const monto = parseFloat(montoRaw) || 0;
+            if (estadoDestino === 'Cobrado' && (!clienteNombre || monto <= 0)) {
+                showToast("Selecciona o registra un cliente de la lista e ingresa un monto válido.", "error");
+                return;
+            }
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'rendirRecibo', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, numero: state.reciboEncontrado.numero, estado: estadoDestino, cliente: clienteNombre, monto });
+                if (res.status === 'ok') {
+                    state.recibos = res.data || [];
+                    if (res.clientes) state.clientes = res.clientes;
+                    state.reciboEncontrado = null; state.rendirClienteSeleccionado = null; state.rendirClienteSearch = '';
+                    showToast(res.message);
+                } else showToast(res.message, "error");
+            } catch (e) { showToast("Error al rendir recibo.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function guardarEdicion(estado, clienteRaw, montoRaw) {
+            const ed = state.editingRecibo;
+            if (!ed) return;
+            const cliente = clienteRaw.trim().toUpperCase().replace(/\s+/g, ' ') || '-';
+            const monto = parseFloat(montoRaw) || 0;
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'editarRecibo', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, numero: ed.numero, estado, cliente, monto });
+                if (res.status === 'ok') { state.recibos = res.data || []; state.editingRecibo = null; showToast(res.message); }
+                else showToast(res.message, "error");
+            } catch (e) { showToast("Error al editar recibo.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function togglePermiso(targetUser, campo) {
+            const uObj = state.usuariosPermisos.find(u => u.usuario === targetUser);
+            if (!uObj) return;
+            const newVer = campo === 'puedeVer' ? !uObj.puedeVer : (!uObj.puedeLlenar ? true : uObj.puedeVer);
+            const newLlenar = campo === 'puedeLlenar' ? !uObj.puedeLlenar : (!newVer ? false : uObj.puedeLlenar);
+
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'guardarPermisoUsuario', token: state.session.token, usuario: state.session.user.usuario, targetUsuario: targetUser, puedeVer: newVer, puedeLlenar: newLlenar });
+                if (res.status === 'ok') { state.usuariosPermisos = res.usuarios || []; showToast(`Permisos guardados para ${targetUser}`); }
+                else showToast(res.message, "error");
+            } catch (e) { showToast("Error al guardar permiso.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        async function cargarPanelGerencia() {
+            state.isLoading = true; render();
+            try {
+                const res = await callApi({ action: 'getPermisosPanel', token: state.session.token, usuario: state.session.user.usuario });
+                if (res.status === 'ok') state.usuariosPermisos = res.usuarios || [];
+                else showToast(res.message, "error");
+            } catch (e) { showToast("Error al cargar usuarios.", "error"); }
+            finally { state.isLoading = false; render(); }
+        }
+
+        function exportarExcel() {
+            const filtered = getFilteredRecibos();
+            if (!filtered.length) return showToast("No hay registros para exportar.", "error");
+            let csv = "\uFEFFNúmero,Asesor,Estado,Fecha Salida,Cliente,Monto,Fecha Ingreso\n";
+            filtered.forEach(r => {
+                csv += `${r.numero},${r.asesor},${r.estado},"${r.fechaSalida}","${maskClientName(r.cliente)}",${r.monto},"${r.fechaIngreso}"\n`;
+            });
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+            const link = document.createElement("a");
+            link.href = url; link.download = `Reporte_Recibos_${state.sedeActiva}.csv`; link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function generarPDF() {
+            const filtered = getFilteredRecibos();
+            if (!filtered.length) return showToast("No hay datos para generar el PDF.", "error");
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF('p');
+            const logoDataUrl = createCredibanLogoDataURL();
+            const fechaActual = getFechaCorta();
+            const totalEnCampo = filtered.filter(r => r.estado === 'En Campo').length;
+            const totalCobrados = filtered.filter(r => r.estado === 'Cobrado').length;
+            const totalPerdidos = filtered.filter(r => r.estado === 'Perdido / Inubicado').length;
+            const dineroRecaudado = filtered.filter(r => r.estado === 'Cobrado').reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+            const filtroTexto = state.filterTimeMode === 'Todos' ? 'Todo el Historial' :
+                                state.filterTimeMode === 'Dia' ? `Día: ${state.dateDay}` :
+                                state.filterTimeMode === 'Mes' ? `Mes: ${state.dateMonth}` : `Rango: ${state.dateStart} al ${state.dateEnd}`;
+
+            const drawBrandHeader = (titulo, subtitulo) => {
+                if (logoDataUrl) doc.addImage(logoDataUrl, 'PNG', 14, 10, 13, 17.5);
+                doc.setFontSize(11); doc.setTextColor(89, 180, 71); doc.setFont(undefined, 'bold');
+                doc.text("CREDIBAN PERÚ", logoDataUrl ? 30 : 14, 15);
+                doc.setFontSize(16); doc.setTextColor(30, 41, 59);
+                doc.text(titulo, logoDataUrl ? 30 : 14, 22);
+                doc.setFont(undefined, 'normal'); doc.setFontSize(9.5); doc.setTextColor(100, 116, 139);
+                doc.text(subtitulo, logoDataUrl ? 30 : 14, 27.5);
+                doc.setDrawColor(226, 232, 240); doc.line(14, 31, 196, 31);
+            };
+
+            const drawTable = (data, title, startY) => {
+                doc.setFontSize(12); doc.setFont(undefined, 'bold'); doc.setTextColor(22, 163, 74);
+                doc.text(title, 14, startY);
+                doc.setFont(undefined, 'normal');
+                doc.autoTable({
+                    startY: startY + 4,
+                    head: [['N°', 'Asesor', 'Estado', 'Cliente', 'Monto', 'F. Salida', 'F. Ingreso']],
+                    body: data.map(r => [
+                        r.numero, r.asesor, r.estado, maskClientName(r.cliente),
+                        `S/ ${(parseFloat(r.monto) || 0).toFixed(2)}`, r.fechaSalida,
+                        r.fechaIngreso !== '-' ? String(r.fechaIngreso).split(' ')[0] : '-'
+                    ]),
+                    theme: 'grid', headStyles: { fillColor: [22, 163, 74] }, styles: { fontSize: 8 }, margin: { top: 15 }
+                });
+            };
+
+            if (state.filterAsesor === 'Todos') {
+                drawBrandHeader(`Reporte General de Recibos (${state.sedeActiva})`, `Emisión: ${fechaActual} | Usuario: ${state.session.user.usuario} | ${filtroTexto}`);
+                doc.setFontSize(10); doc.setTextColor(30, 41, 59);
+                doc.text(`• Cobrados: ${totalCobrados}  |  Recaudado: S/ ${dineroRecaudado.toFixed(2)}`, 14, 39);
+                doc.text(`• Pendientes (En Campo): ${totalEnCampo}  |  Perdidos / Inubicados: ${totalPerdidos}`, 14, 45);
+                drawTable(filtered, `Historial Global - Sede ${state.sedeActiva}`, 54);
+
+                [...new Set(filtered.map(r => r.asesor))].forEach(aName => {
+                    const dA = filtered.filter(r => r.asesor === aName);
+                    if (dA.length) {
+                        doc.addPage();
+                        const cob = dA.filter(r => r.estado === 'Cobrado');
+                        const mnt = cob.reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+                        drawBrandHeader(`Reporte Individual: ${aName}`, `Sede ${state.sedeActiva} | Recaudado: S/ ${mnt.toFixed(2)} (${cob.length} recibos)`);
+                        drawTable(dA, "Detalle de Recibos", 40);
+                    }
+                });
+            } else {
+                drawBrandHeader(`Reporte de Recibos: ${state.filterAsesor}`, `Sede ${state.sedeActiva} | Emisión: ${fechaActual} | ${filtroTexto}`);
+                doc.setFontSize(10); doc.setTextColor(30, 41, 59);
+                doc.text(`Resumen: ${totalCobrados} cobrados | Recaudado: S/ ${dineroRecaudado.toFixed(2)} | Perdidos/Inubicados: ${totalPerdidos}`, 14, 39);
+                drawTable(filtered, "Detalle de Recibos", 48);
+            }
+            doc.save(`Reporte_Recibos_${state.sedeActiva}_${state.filterAsesor}.pdf`);
+        }
+
+        // ====================================================================
+        // RENDER PRINCIPAL
+        // ====================================================================
+        function render() {
+            const root = document.getElementById('app');
+            const activeEl = document.activeElement;
+            const activeId = activeEl && activeEl.id ? activeEl.id : null;
+            const selStart = (activeEl && typeof activeEl.selectionStart === 'number') ? activeEl.selectionStart : null;
+            const selEnd = (activeEl && typeof activeEl.selectionEnd === 'number') ? activeEl.selectionEnd : null;
+
+            if (state.validatingSession) {
+                root.innerHTML = `
+                    <div class="fixed inset-0 bg-slate-100 flex flex-col items-center justify-center p-4">
+                        <div class="w-20 h-auto">${logoSVG('w-full h-full')}</div>
+                        <p class="mt-4 text-slate-700 font-semibold animate-pulse">Verificando estado en Script Maestro CREDIBAN...</p>
+                    </div>
+                `;
+                return;
+            }
+
+            if (!state.session) {
+                root.innerHTML = `
+                    <div class="min-h-screen bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900 flex items-center justify-center p-4">
+                        <div class="bg-white p-7 sm:p-9 rounded-3xl shadow-2xl w-full max-w-md border border-white/20 relative">
+                            <div class="flex flex-col items-center text-center">
+                                <div class="w-16 h-auto mb-3">${logoSVG('w-full h-full')}</div>
+                                <span class="text-[11px] font-extrabold tracking-widest uppercase text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">CREDIBAN PERÚ</span>
+                                <h2 class="text-2xl font-extrabold text-slate-900 tracking-tight mt-3">Control de Recibos</h2>
+                                <p class="text-sm text-slate-500 mt-1">Acceso corporativo seguro por sede</p>
+                            </div>
+
+                            <form id="login-form" class="space-y-4 mt-6">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-600 uppercase mb-1.5">Usuario</label>
+                                    <input id="login-user" type="text" placeholder="Ej: NOMBRE.APELLIDO" class="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 uppercase font-semibold text-slate-800 transition" required />
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-600 uppercase mb-1.5">Contraseña</label>
+                                    <input id="login-pass" type="password" placeholder="••••••••" class="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600 text-slate-800 transition" required />
+                                </div>
+                                <label class="flex items-center gap-2.5 cursor-pointer select-none pt-1">
+                                    <input id="login-keep" type="checkbox" ${state.mantenerSesion ? 'checked' : ''} class="w-4 h-4 accent-emerald-600 rounded" />
+                                    <span class="text-sm text-slate-600 font-medium">Mantener sesión iniciada en este equipo</span>
+                                </label>
+                                <button type="submit" ${state.isLoading ? 'disabled' : ''} class="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl transition shadow-lg shadow-emerald-600/25">
+                                    ${state.isLoading ? 'Verificando acceso...' : 'Ingresar al Sistema'}
+                                </button>
+                                ${state.loginError ? `<div class="bg-red-50 border border-red-200 text-red-700 text-sm font-medium p-3 rounded-xl text-center">${esc(state.loginError)}</div>` : ''}
+                            </form>
+                        </div>
+
+                    </div>
+                `;
+
+                document.getElementById('login-form').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    doLogin(document.getElementById('login-user').value, document.getElementById('login-pass').value, document.getElementById('login-keep').checked);
+                });
+                return;
+            }
+
+            // ================================================================
+            // APLICACIÓN PRINCIPAL (PRODUCCIÓN)
+            // ================================================================
+            const user = state.session.user;
+            const isGerente = Boolean(user.esGerente);
+            const canEdit = Boolean(user.puedeLlenar || user.esGerente);
+            const filtered = getFilteredRecibos();
+            const totalEnCampo = filtered.filter(r => r.estado === 'En Campo').length;
+            const totalCobrados = filtered.filter(r => r.estado === 'Cobrado').length;
+            const totalAnulados = filtered.filter(r => r.estado === 'Anulado').length;
+            const totalPerdidos = filtered.filter(r => r.estado === 'Perdido / Inubicado').length;
+            const totalBaseRendicion = totalEnCampo + totalCobrados;
+            const tasaRendicion = totalBaseRendicion > 0 ? Math.round((totalCobrados / totalBaseRendicion) * 100) : 0;
+            const dineroRecaudado = filtered.filter(r => r.estado === 'Cobrado').reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0);
+            const pendientesCampo = (state.recibos || []).filter(r => r.estado === 'En Campo').sort((a, b) => a.numero - b.numero);
+
+            const asesoresConMovimiento = [...new Set([...(state.asesores || []), ...filtered.map(r => r.asesor)])].sort();
+            const resumenAsesores = asesoresConMovimiento.map(nombre => {
+                const sub = filtered.filter(r => r.asesor === nombre);
+                const info = (state.asesoresInfo || []).find(a => a.nombre === nombre);
+                const cob = sub.filter(r => r.estado === 'Cobrado');
+                const pen = sub.filter(r => r.estado === 'En Campo');
+                const inc = sub.filter(r => r.estado === 'Anulado' || r.estado === 'Perdido / Inubicado');
+                const devueltos = cob.length + inc.length;
+                return {
+                    nombre,
+                    celular: info ? info.celular : '',
+                    entregados: sub.length,
+                    cobrados: cob.length,
+                    pendientes: pen.length,
+                    devueltos,
+                    recaudado: cob.reduce((acc, r) => acc + (parseFloat(r.monto) || 0), 0)
+                };
+            }).filter(x => x.entregados > 0);
+
+            const qCli = state.rendirClienteSearch.trim();
+            const clientesSugeridos = (state.clientes || [])
+                .filter(c => matchesAllTokens(`${c.primerNombre || ''} ${c.segundoNombre || ''} ${c.apellidoPaterno || ''} ${c.apellidoMaterno || ''} ${c.nombre || ''} ${c.dni || ''}`, qCli))
+                .slice(0, 6);
+
+            const usuariosFiltrados = state.usuariosPermisos.filter(u => {
+                const matchSede = state.filtroGerenciaSede === 'TODAS' || u.sede === state.filtroGerenciaSede;
+                return matchSede && matchesAllTokens(`${u.usuario} ${u.nombreCompleto} ${u.cargo}`, state.busquedaUsuarioGerencia);
+            });
+
+            const pIni = parseInt(state.asigPreviewInicio, 10);
+            const pFin = parseInt(state.asigPreviewFin, 10);
+            const cantidadPreview = (!isNaN(pIni) && !isNaN(pFin) && pFin >= pIni) ? (pFin - pIni + 1) : 0;
+
+            const navTabs = isGerente
+                ? [
+                    { id: 'dashboard', label: `📑 Dashboard (${esc(state.sedeActiva)})` },
+                    { id: 'asignar', label: '📤 1. Salida (Asignar)' },
+                    { id: 'rendir', label: '📥 2. Ingreso (Rendir)' },
+                    { id: 'gerencia', label: '👑 Panel Gerencial (Permisos)' }
+                  ]
+                : (canEdit
+                    ? [
+                        { id: 'asignar', label: '📤 1. Salida (Asignar)' },
+                        { id: 'rendir', label: '📥 2. Ingreso (Rendir)' },
+                        { id: 'dashboard', label: `📑 3. Dashboard (${esc(state.sedeActiva)})` }
+                      ]
+                    : [
+                        { id: 'dashboard', label: `📑 Dashboard (${esc(state.sedeActiva)})` }
+                      ]);
+
+            const waPhoneFormatted = state.waModal ? formatPhonePeru(state.waModal.celular) : '';
+            const waLink = state.waModal
+                ? (waPhoneFormatted ? `https://wa.me/${waPhoneFormatted}?text=${encodeURIComponent(state.waModal.mensaje)}` : `https://wa.me/?text=${encodeURIComponent(state.waModal.mensaje)}`)
+                : '#';
+
+            root.innerHTML = `
+                <div class="min-h-screen pb-16">
+                    ${state.toast ? `
+                        <div class="fixed bottom-5 right-5 z-50 px-5 py-3 rounded-2xl shadow-xl font-semibold text-sm text-white flex items-center gap-2.5 ${state.toast.type === 'error' ? 'bg-red-600' : 'bg-slate-900'}">
+                            <span>${state.toast.type === 'error' ? '⚠️' : '✅'}</span>
+                            <span>${esc(state.toast.msg)}</span>
+                        </div>
+                    ` : ''}
+
+                    <!-- MODAL VISTA PREVIA WHATSAPP -->
+                    ${state.waModal ? `
+                        <div class="fixed inset-0 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div class="bg-white rounded-3xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200 flex flex-col max-h-[90vh]">
+                                <div class="bg-emerald-700 text-white px-6 py-4 flex items-center justify-between">
                                     <div>
-                                        <label className="block text-sm font-bold text-gray-700">Estado</label>
-                                        <select value={editingRecibo.estado} onChange={e => setEditingRecibo({...editingRecibo, estado: e.target.value})} className="w-full border px-3 py-2 rounded-lg">
-                                            <option value="En Campo">En Campo</option>
-                                            <option value="Cobrado">Cobrado</option>
-                                            <option value="Anulado">Anulado</option>
-                                        </select>
+                                        <h3 class="font-extrabold text-base sm:text-lg flex items-center gap-2">📲 ${esc(state.waModal.titulo)}</h3>
+                                        <p class="text-xs text-emerald-100 mt-0.5">Vista previa con negritas y citas listas para WhatsApp</p>
+                                    </div>
+                                    <button id="btn-close-wa" class="bg-white/15 hover:bg-white/25 w-8 h-8 rounded-full font-bold text-sm">✕</button>
+                                </div>
+
+                                <div class="p-5 space-y-4 overflow-y-auto flex-1 bg-slate-50">
+                                    ${state.waModal.opcionesDestinatario.length > 0 ? `
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Destinatario de Gerencia (Script Maestro)</label>
+                                            <select id="select-wa-gerente" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm font-bold bg-white">
+                                                ${state.waModal.opcionesDestinatario.map(g => `<option value="${esc(g.celular)}" ${g.nombre === state.waModal.destinatario ? 'selected' : ''}>👑 ${esc(g.nombre)} (${g.celular ? '+51 ' + g.celular : 'Sin celular'})</option>`).join('')}
+                                            </select>
+                                        </div>
+                                    ` : ''}
+
+                                    <div class="flex items-center justify-between bg-white px-4 py-2.5 rounded-xl border border-slate-200 text-xs">
+                                        <span class="text-slate-500 font-semibold">Número de destino (Script Maestro):</span>
+                                        <span class="font-extrabold ${state.waModal.celular ? 'text-emerald-700' : 'text-amber-600'} tabular-nums">
+                                            ${state.waModal.celular ? '+51 ' + esc(state.waModal.celular) : 'Sin número registrado (se elegirá en WhatsApp)'}
+                                        </span>
+                                    </div>
+
+                                    <div class="wa-bubble rounded-2xl p-4 space-y-0.5">
+                                        ${renderWhatsAppPreviewHTML(state.waModal.mensaje)}
+                                    </div>
+                                </div>
+
+                                <div class="p-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row gap-2.5">
+                                    <button id="btn-copy-wa" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-3 rounded-xl text-sm transition">
+                                        📋 Copiar Mensaje
+                                    </button>
+                                    <a id="link-send-wa" href="${waLink}" target="_blank" rel="noopener noreferrer" class="flex-1 bg-[#25D366] hover:bg-[#1fb858] text-white font-extrabold py-3 rounded-xl text-sm text-center shadow-md transition">
+                                        📲 Enviar por WhatsApp
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    <!-- MODAL REGISTRO DETALLADO DE CLIENTE -->
+                    ${state.showClienteModal ? `
+                        <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div class="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border-t-4 border-emerald-600">
+                                <div class="flex justify-between items-center mb-4">
+                                    <div>
+                                        <h3 class="text-lg font-extrabold text-slate-900">👤 Registrar Nuevo Cliente</h3>
+                                        <p class="text-xs text-slate-500">Nombres y apellidos separados para búsqueda por similitud</p>
+                                    </div>
+                                    <span class="text-xs font-bold bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full">Sede ${esc(state.sedeActiva)}</span>
+                                </div>
+                                <form id="form-nuevo-cliente" class="space-y-3.5">
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Primer Nombre *</label>
+                                            <input id="cli-p1" type="text" required placeholder="Ej: JOSÉ" class="w-full border border-slate-300 px-3 py-2 rounded-xl uppercase font-semibold bg-slate-50 focus:bg-white" />
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Segundo Nombre</label>
+                                            <input id="cli-p2" type="text" placeholder="Ej: DAVID" class="w-full border border-slate-300 px-3 py-2 rounded-xl uppercase font-semibold bg-slate-50 focus:bg-white" />
+                                        </div>
+                                    </div>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Apellido Paterno *</label>
+                                            <input id="cli-a1" type="text" required placeholder="Ej: SÁENZ" class="w-full border border-slate-300 px-3 py-2 rounded-xl uppercase font-semibold bg-slate-50 focus:bg-white" />
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-600 uppercase mb-1">Apellido Materno</label>
+                                            <input id="cli-a2" type="text" placeholder="Ej: VARGAS" class="w-full border border-slate-300 px-3 py-2 rounded-xl uppercase font-semibold bg-slate-50 focus:bg-white" />
+                                        </div>
                                     </div>
                                     <div>
-                                        <label className="block text-sm font-bold text-gray-700">Cliente</label>
-                                        <input type="text" value={editingRecibo.cliente} onChange={e => setEditingRecibo({...editingRecibo, cliente: e.target.value})} className="w-full border px-3 py-2 rounded-lg uppercase"/>
+                                        <label class="block text-xs font-bold text-slate-600 uppercase mb-1">DNI (Opcional)</label>
+                                        <input id="cli-dni" type="text" maxlength="12" placeholder="8 dígitos" class="w-full border border-slate-300 px-3 py-2 rounded-xl font-semibold tabular-nums bg-slate-50 focus:bg-white" />
                                     </div>
-                                    <div>
-                                        <label className="block text-sm font-bold text-gray-700">Monto (S/)</label>
-                                        <input type="number" step="0.01" value={editingRecibo.monto} onChange={e => setEditingRecibo({...editingRecibo, monto: e.target.value})} className="w-full border px-3 py-2 rounded-lg font-bold"/>
+                                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600">
+                                        🔒 Al guardar, el sistema mostrará solo 1 nombre y 1 apellido visibles en listas, tablas y mensajes.
                                     </div>
-                                    <div className="flex gap-3 pt-4">
-                                        <button type="button" onClick={() => setEditingRecibo(null)} className="flex-1 bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold py-2 rounded-lg">Cancelar</button>
-                                        <button type="submit" className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 rounded-lg">Guardar Cambios</button>
+                                    <div class="flex gap-3 pt-2">
+                                        <button id="btn-cancel-cliente" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-2.5 rounded-xl">Cancelar</button>
+                                        <button type="submit" disabled="${state.isLoading ? 'true' : ''}" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl shadow">Guardar Cliente</button>
                                     </div>
                                 </form>
                             </div>
                         </div>
-                    )}
+                    ` : ''}
 
-                    <header className="bg-green-700 text-white shadow-lg">
-                        <div className="max-w-7xl mx-auto px-4 py-3 flex justify-between items-center flex-wrap gap-4">
-                            <div className="flex items-center gap-4">
-                                
-                                {/* LOGO AJUSTADO */}
-                                <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-2xl shadow-sm w-max border-2 border-green-600">
-                                    <div className="w-9 h-auto flex-shrink-0">
-                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 240" className="w-full h-full">
-                                            <g fill="#59B447">
-                                                <rect x="90" y="8" width="24" height="15" rx="7.5"/>
-                                                <rect x="71" y="33" width="61" height="15" rx="7.5"/>
-                                                <rect x="50" y="58" width="74" height="15" rx="7.5"/>
-                                                <rect x="31" y="83" width="75" height="15" rx="7.5"/>
-                                                <rect x="24" y="108" width="63" height="15" rx="7.5"/>
-                                                <rect x="37" y="133" width="24" height="15" rx="7.5"/>
-                                                <path d="M143 55 C141 78 130 95 111 107 C96 117 81 122 72 134 C62 147 63 166 70 181 C76 195 87 208 97 216 C107 201 118 189 131 177 C144 166 157 156 164 141 C173 123 173 104 168 89 C164 74 156 62 143 55 Z"/>
-                                            </g>
-                                        </svg>
+                    <!-- MODAL DE EDICIÓN DE RECIBO -->
+                    ${state.editingRecibo ? `
+                        <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border-t-4 border-blue-600">
+                                <div class="flex justify-between items-center mb-4">
+                                    <h3 class="text-lg font-extrabold text-slate-900">✏️ Editar Recibo N° ${state.editingRecibo.numero}</h3>
+                                    <span class="text-xs font-bold bg-slate-100 text-slate-700 px-2.5 py-1 rounded-full">${esc(state.sedeActiva)}</span>
+                                </div>
+                                <form id="edit-form" class="space-y-4">
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Estado</label>
+                                        <select id="edit-estado" class="w-full border border-slate-300 px-3 py-2.5 rounded-xl bg-slate-50 font-semibold">
+                                            <option value="En Campo" ${state.editingRecibo.estado === 'En Campo' ? 'selected' : ''}>🟡 En Campo</option>
+                                            <option value="Cobrado" ${state.editingRecibo.estado === 'Cobrado' ? 'selected' : ''}>🟢 Cobrado</option>
+                                            <option value="Anulado" ${state.editingRecibo.estado === 'Anulado' ? 'selected' : ''}>🔴 Anulado</option>
+                                            <option value="Perdido / Inubicado" ${state.editingRecibo.estado === 'Perdido / Inubicado' ? 'selected' : ''}>🟣 Perdido / Inubicado</option>
+                                        </select>
                                     </div>
-                                    <div className="flex flex-col justify-center">
-                                        <span className="text-[#59B447] font-bold text-2xl leading-none tracking-widest" style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}>
-                                            CREDIBAN
-                                        </span>
-                                        <span className="text-[#59B447] font-bold text-[9px] leading-tight tracking-wide mt-0.5" style={{ fontFamily: "Arial, Helvetica, sans-serif" }}>
-                                            empieza a construir tus sueños
-                                        </span>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Cliente</label>
+                                        <input id="edit-cliente" type="text" value="${esc(state.editingRecibo.cliente)}" class="w-full border border-slate-300 px-3 py-2.5 rounded-xl uppercase font-medium" />
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1">Monto (S/)</label>
+                                        <input id="edit-monto" type="number" step="0.01" value="${esc(state.editingRecibo.monto)}" class="w-full border border-slate-300 px-3 py-2.5 rounded-xl font-bold tabular-nums" />
+                                    </div>
+                                    <div class="flex gap-3 pt-2">
+                                        <button id="btn-cancel-edit" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-2.5 rounded-xl">Cancelar</button>
+                                        <button type="submit" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl">Guardar Cambios</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    <!-- HEADER -->
+                    <header class="hero-header text-white shadow-xl">
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex justify-between items-center flex-wrap gap-4">
+                            <div class="flex items-center gap-4">
+                                <div class="flex items-center gap-2.5 bg-white px-3.5 py-1.5 rounded-2xl shadow-md border border-emerald-100">
+                                    <div class="w-8 h-auto flex-shrink-0">${logoSVG('w-full h-full')}</div>
+                                    <div class="flex flex-col justify-center">
+                                        <span class="text-[#59B447] font-bold text-lg sm:text-xl leading-none tracking-widest" style="font-family: Georgia, 'Times New Roman', serif;">CREDIBAN</span>
+                                        <span class="text-[#59B447] font-bold text-[8.5px] leading-tight tracking-wide mt-0.5">empieza a construir tus sueños</span>
                                     </div>
                                 </div>
-
-                                {/* LETRITAS RESTAURADAS Y ESTILIZADAS */}
-                                <div className="flex flex-col">
-                                    <h1 className="text-3xl font-bold tracking-tight leading-tight">Control de Recibos</h1>
-                                    <p className="text-[15px] text-green-100 font-medium tracking-wide mt-0.5">Gestión de Ingresos y Salidas de Caja</p>
+                                <div>
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">Control de Recibos</h1>
+                                        <span class="bg-white/15 backdrop-blur text-white text-xs font-bold px-2.5 py-0.5 rounded-full border border-white/25">📍 ${esc(state.sedeActiva)}</span>
+                                    </div>
+                                    <p class="text-xs text-emerald-100/90 mt-0.5 flex items-center gap-2 flex-wrap">
+                                        <span class="font-semibold">${esc(user.nombreCompleto)}</span>
+                                        <span class="opacity-60">•</span>
+                                        <span>${esc(user.cargo)}</span>
+                                        ${!canEdit ? '<span class="bg-amber-400 text-amber-950 text-[10px] px-2 py-0.5 rounded-full font-extrabold">SOLO LECTURA</span>' : ''}
+                                    </p>
                                 </div>
                             </div>
-                            <button onClick={exportarExcel} className="bg-green-900 hover:bg-green-800 px-4 py-2 rounded-lg font-medium shadow transition-colors flex items-center gap-2">
-                                📊 Backup General (Excel)
-                            </button>
+
+                            <div class="flex items-center gap-2 flex-wrap">
+                                ${isGerente ? `
+                                    <select id="select-sede-gerente" class="bg-white text-slate-800 font-bold text-xs sm:text-sm px-3 py-2 rounded-xl shadow outline-none cursor-pointer">
+                                        ${state.sedesDisponibles.map(s => `<option value="${esc(s)}" ${s === state.sedeActiva ? 'selected' : ''}>🏢 ${esc(s)}</option>`).join('')}
+                                    </select>
+                                ` : ''}
+                                <button id="btn-logout" class="bg-white/15 hover:bg-red-600 text-white px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition border border-white/20">Salir</button>
+                            </div>
                         </div>
                     </header>
 
-                    <div className="bg-white shadow">
-                        <div className="max-w-7xl mx-auto px-4 overflow-x-auto">
-                            <nav className="flex space-x-6 min-w-max">
-                                <button onClick={() => setActiveTab('dashboard')} className={`py-4 px-1 ${activeTab === 'dashboard' ? 'tab-active' : 'tab-inactive'}`}>📑 Dashboard General</button>
-                                <button onClick={() => setActiveTab('asignar')} className={`py-4 px-1 ${activeTab === 'asignar' ? 'tab-active' : 'tab-inactive'}`}>📤 1. Salida (Asignar)</button>
-                                <button onClick={() => setActiveTab('rendir')} className={`py-4 px-1 ${activeTab === 'rendir' ? 'tab-active' : 'tab-inactive'}`}>📥 2. Ingreso (Rendir)</button>
-                                <button onClick={() => setActiveTab('parametros')} className={`py-4 px-1 ${activeTab === 'parametros' ? 'tab-active' : 'tab-inactive'}`}>⚙️ Parámetros y Recuperación</button>
+                    <!-- NAVEGACIÓN -->
+                    <div class="bg-white/95 backdrop-blur border-b border-slate-200 sticky top-0 z-30">
+                        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4 overflow-x-auto">
+                            <nav class="flex items-center gap-2 min-w-max">
+                                ${navTabs.map(t => `
+                                    <button data-tab="${t.id}" class="nav-tab px-4 py-2 rounded-xl text-sm transition ${state.activeTab === t.id ? 'nav-pill-active' : 'nav-pill-inactive'}">
+                                        ${t.label}
+                                    </button>
+                                `).join('')}
                             </nav>
+                            <button id="btn-wa-gerencia-top" class="bg-[#25D366] hover:bg-[#1fb858] text-white font-extrabold text-xs px-3.5 py-2 rounded-xl shadow-sm whitespace-nowrap flex items-center gap-1.5 transition">
+                                📲 Reporte Gerencia
+                            </button>
                         </div>
                     </div>
 
-                    <main className="max-w-7xl mx-auto px-4 py-8">
-                        
-                        {/* PESTAÑA: DASHBOARD Y FILTROS */}
-                        {activeTab === 'dashboard' && (
-                            <div className="space-y-6">
-                                
-                                {/* PANEL DE BÚSQUEDA Y FILTROS AVANZADOS */}
-                                <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200">
-                                    {/* Fila 1: Búsqueda Libre y Asesor */}
-                                    <div className="flex flex-col md:flex-row gap-4 justify-between items-center mb-4 pb-4 border-b border-gray-100">
-                                        <div className="flex-1 w-full relative">
-                                            <input type="text" placeholder="🔍 Buscar recibo, cliente o asesor..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full border border-gray-300 rounded-lg pl-10 pr-4 py-2.5 focus:ring-2 focus:ring-green-500 font-medium text-gray-700 outline-none"/>
+                    <main class="max-w-7xl mx-auto px-4 sm:px-6 py-7">
+                        ${!canEdit && state.activeTab === 'dashboard' ? `
+                            <div class="mb-6 bg-amber-50 border border-amber-200 text-amber-900 px-4 py-3 rounded-2xl text-sm flex items-center gap-3 shadow-sm">
+                                <span class="text-lg">👁️</span>
+                                <span>Estás en modo <strong>Solo Lectura</strong> para la sede <strong>${esc(state.sedeActiva)}</strong>. Solicita a Gerencia que habilite tu permiso de llenado.</span>
+                            </div>
+                        ` : ''}
+
+                        ${state.activeTab === 'dashboard' ? `
+                            <div class="space-y-6">
+                                <!-- KPIs -->
+                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                                    <div class="card-elevated rounded-2xl p-5 flex items-center justify-between">
+                                        <div>
+                                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">En Campo</p>
+                                            <p class="text-3xl font-extrabold text-slate-900 mt-1 tabular-nums">${totalEnCampo}</p>
+                                            <p class="text-xs text-amber-600 font-semibold mt-1">Por devolver a caja</p>
                                         </div>
-                                        <div className="flex gap-3 w-full md:w-auto">
-                                            <select value={filterAsesor} onChange={(e) => setFilterAsesor(e.target.value)} className="w-full md:w-auto border border-gray-300 rounded-lg px-4 py-2.5 bg-gray-50 font-bold text-gray-700 outline-none focus:ring-2 focus:ring-green-500">
+                                        <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-2xl">🧾</div>
+                                    </div>
+                                    <div class="card-elevated rounded-2xl p-5 flex items-center justify-between">
+                                        <div>
+                                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Devueltos / Cobrados</p>
+                                            <p class="text-3xl font-extrabold text-slate-900 mt-1 tabular-nums">${totalCobrados}</p>
+                                            <p class="text-xs text-slate-500 font-medium mt-1">${totalAnulados} anulados · ${totalPerdidos} perdidos</p>
+                                        </div>
+                                        <div class="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl">✅</div>
+                                    </div>
+                                    <div class="bg-gradient-to-br from-emerald-600 via-emerald-700 to-green-800 rounded-2xl p-5 shadow-lg shadow-emerald-900/15 text-white flex items-center justify-between">
+                                        <div>
+                                            <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-100">Recaudado (${esc(state.sedeActiva)})</p>
+                                            <p class="text-3xl font-extrabold mt-1 tabular-nums">S/ ${dineroRecaudado.toFixed(2)}</p>
+                                            <p class="text-xs text-emerald-100/90 mt-1">Efectivo confirmado</p>
+                                        </div>
+                                        <div class="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center text-2xl">💵</div>
+                                    </div>
+                                    <div class="card-elevated rounded-2xl p-5 flex items-center justify-between">
+                                        <div>
+                                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Efectividad</p>
+                                            <p class="text-3xl font-extrabold text-slate-900 mt-1 tabular-nums">${tasaRendicion}%</p>
+                                            <div class="w-28 h-2 bg-slate-100 rounded-full mt-2 overflow-hidden">
+                                                <div class="h-full bg-emerald-500 rounded-full transition-all" style="width: ${tasaRendicion}%"></div>
+                                            </div>
+                                        </div>
+                                        <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl">📈</div>
+                                    </div>
+                                </div>
+
+                                <!-- CENTRO DE ENVÍO WHATSAPP POR ASESOR -->
+                                ${resumenAsesores.length > 0 ? `
+                                    <div class="card-elevated rounded-2xl p-5">
+                                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                                            <div>
+                                                <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">📲 Envío Rápido de Estado de Recibos por WhatsApp</h3>
+                                                <p class="text-xs text-slate-500">Envía a cada asesor sus recibos entregados, devueltos y pendientes (números desde Script Maestro)</p>
+                                            </div>
+                                            <button id="btn-wa-gerencia-card" class="bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs px-3.5 py-2 rounded-xl whitespace-nowrap shadow-sm">
+                                                👑 Reporte General a Gerencia
+                                            </button>
+                                        </div>
+                                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                                            ${resumenAsesores.map(a => `
+                                                <div class="border border-slate-200/90 rounded-2xl p-4 bg-slate-50/60 hover:bg-white hover:shadow-md transition flex flex-col justify-between gap-3">
+                                                    <div>
+                                                        <div class="flex items-start justify-between gap-2">
+                                                            <div>
+                                                                <div class="font-extrabold text-sm text-slate-900">${esc(a.nombre)}</div>
+                                                                <div class="text-[11px] text-slate-500 font-medium tabular-nums">${a.celular ? '📱 +51 ' + esc(a.celular) : '⚠️ Sin celular en Script Maestro'}</div>
+                                                            </div>
+                                                            <span class="text-xs font-extrabold px-2.5 py-0.5 rounded-full ${a.pendientes > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}">
+                                                                ${a.pendientes > 0 ? a.pendientes + ' pendientes' : 'Al día'}
+                                                            </span>
+                                                        </div>
+                                                        <div class="grid grid-cols-3 gap-2 mt-3 text-center">
+                                                            <div class="bg-white rounded-xl py-1.5 px-2 border border-slate-100">
+                                                                <div class="text-[10px] font-bold text-slate-400 uppercase">Dados</div>
+                                                                <div class="text-sm font-extrabold text-slate-800 tabular-nums">${a.entregados}</div>
+                                                            </div>
+                                                            <div class="bg-white rounded-xl py-1.5 px-2 border border-slate-100">
+                                                                <div class="text-[10px] font-bold text-emerald-600 uppercase">Devueltos</div>
+                                                                <div class="text-sm font-extrabold text-emerald-700 tabular-nums">${a.devueltos}</div>
+                                                            </div>
+                                                            <div class="bg-white rounded-xl py-1.5 px-2 border border-slate-100">
+                                                                <div class="text-[10px] font-bold text-slate-400 uppercase">Soles</div>
+                                                                <div class="text-xs font-extrabold text-slate-900 tabular-nums mt-0.5">S/ ${a.recaudado.toFixed(0)}</div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <button data-wa-asesor="${esc(a.nombre)}" class="btn-wa-asesor w-full bg-[#25D366] hover:bg-[#1fb858] text-white font-bold text-xs py-2 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5">
+                                                        📲 Enviar Reporte WhatsApp
+                                                    </button>
+                                                </div>
+                                            `).join('')}
+                                        </div>
+                                    </div>
+                                ` : ''}
+
+                                <!-- FILTROS -->
+                                <div class="card-elevated p-5 rounded-2xl space-y-4">
+                                    <div class="flex flex-col lg:flex-row gap-3 justify-between">
+                                        <input id="dash-search" type="text" value="${esc(state.searchTerm)}" placeholder="🔍 Busca por similitud (ej: jose saenz, saenz vargas, N° recibo o asesor)..." class="flex-1 border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-medium focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50 focus:bg-white" />
+                                        <div class="flex flex-wrap gap-2">
+                                            <select id="dash-asesor" class="border border-slate-300 rounded-xl px-3.5 py-2.5 bg-slate-50 text-sm font-bold text-slate-700 outline-none">
                                                 <option value="Todos">👥 Todos los Asesores</option>
-                                                {asesores.map(a => <option key={a} value={a}>{a}</option>)}
+                                                ${state.asesores.map(a => `<option value="${esc(a)}" ${state.filterAsesor === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
                                             </select>
-                                            <button onClick={generarPDF} className="bg-red-600 hover:bg-red-700 text-white font-bold px-5 py-2.5 rounded-lg shadow flex items-center gap-2 whitespace-nowrap">
-                                                📄 PDF
-                                            </button>
+                                            <select id="dash-estado" class="border border-slate-300 rounded-xl px-3.5 py-2.5 bg-slate-50 text-sm font-bold text-slate-700 outline-none">
+                                                <option value="Todos" ${state.filterEstado === 'Todos' ? 'selected' : ''}>📌 Todos los Estados</option>
+                                                <option value="En Campo" ${state.filterEstado === 'En Campo' ? 'selected' : ''}>🟡 En Campo</option>
+                                                <option value="Cobrado" ${state.filterEstado === 'Cobrado' ? 'selected' : ''}>🟢 Cobrado</option>
+                                                <option value="Anulado" ${state.filterEstado === 'Anulado' ? 'selected' : ''}>🔴 Anulado</option>
+                                                <option value="Perdido / Inubicado" ${state.filterEstado === 'Perdido / Inubicado' ? 'selected' : ''}>🟣 Perdido / Inubicado</option>
+                                            </select>
+                                            <button id="btn-excel" class="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow-sm">📊 Excel</button>
+                                            <button id="btn-pdf" class="bg-red-600 hover:bg-red-700 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow-sm">📄 PDF</button>
                                         </div>
                                     </div>
 
-                                    {/* Fila 2: Selector de Fechas Multi-modal */}
-                                    <h3 className="text-xs font-bold text-gray-500 uppercase mb-3 flex items-center gap-2">📅 Filtrar por Fecha</h3>
-                                    <div className="flex flex-wrap gap-2 mb-4">
-                                        {['Todos', 'Dia', 'Mes', 'Rango'].map(tipo => (
-                                            <button 
-                                                key={tipo}
-                                                onClick={() => setFilterTimeMode(tipo)}
-                                                className={`px-5 py-2 text-sm font-bold rounded-lg transition-colors ${filterTimeMode === tipo ? 'bg-green-600 shadow-md text-white' : 'text-gray-600 bg-white border border-gray-300 hover:bg-gray-100'}`}
-                                            >
-                                                {tipo === 'Todos' ? 'Todo el Historial' : tipo === 'Dia' ? 'Día Específico' : tipo === 'Mes' ? 'Por Mes' : 'Rango de Fechas'}
-                                            </button>
-                                        ))}
-                                    </div>
-
-                                    {/* Inputs Dinámicos de Fecha */}
-                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                        {filterTimeMode === 'Dia' && (
-                                            <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Día Específico</label><input type="date" value={dateDay} onChange={e => setDateDay(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
-                                        )}
-                                        {filterTimeMode === 'Mes' && (
-                                            <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Mes y Año</label><input type="month" value={dateMonth} onChange={e => setDateMonth(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
-                                        )}
-                                        {filterTimeMode === 'Rango' && (
-                                            <React.Fragment>
-                                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Fecha Inicio</label><input type="date" value={dateStart} onChange={e => setDateStart(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
-                                                <div className="bg-gray-50 p-3 rounded-lg border border-gray-200"><label className="text-xs font-bold text-gray-500 block mb-1">Fecha Fin</label><input type="date" value={dateEnd} onChange={e => setDateEnd(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 bg-white outline-none focus:ring-2 focus:ring-green-500 font-semibold text-gray-700"/></div>
-                                            </React.Fragment>
-                                        )}
+                                    <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                            <span class="text-xs font-bold text-slate-400 uppercase mr-1">📅 Periodo:</span>
+                                            ${['Todos', 'Dia', 'Mes', 'Rango'].map(t => `
+                                                <button data-time="${t}" class="btn-time-mode px-3.5 py-1.5 text-xs font-bold rounded-lg transition ${state.filterTimeMode === t ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 bg-slate-100 hover:bg-slate-200'}">
+                                                    ${t === 'Todos' ? 'Todo' : t === 'Dia' ? 'Día' : t === 'Mes' ? 'Mes' : 'Rango'}
+                                                </button>
+                                            `).join('')}
+                                        </div>
+                                        <div class="flex items-center gap-3 flex-wrap">
+                                            <span class="text-[11px] text-slate-400 font-medium">🔒 Clientes parcialmente cifrados (1 nombre + 1 apellido visibles)</span>
+                                            ${state.filterTimeMode === 'Dia' ? `<input id="input-date-day" type="date" value="${esc(state.dateDay)}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold bg-slate-50" />` : ''}
+                                            ${state.filterTimeMode === 'Mes' ? `<input id="input-date-month" type="month" value="${esc(state.dateMonth)}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold bg-slate-50" />` : ''}
+                                            ${state.filterTimeMode === 'Rango' ? `
+                                                <input id="input-date-start" type="date" value="${esc(state.dateStart)}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold bg-slate-50" />
+                                                <span class="text-slate-400 text-xs">al</span>
+                                                <input id="input-date-end" type="date" value="${esc(state.dateEnd)}" class="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold bg-slate-50" />
+                                            ` : ''}
+                                        </div>
                                     </div>
                                 </div>
 
-                                {/* TARJETAS DE RESUMEN */}
-                                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-yellow-500 relative overflow-hidden">
-                                        <h3 className="text-gray-500 text-sm font-semibold uppercase">Recibos Pendientes</h3>
-                                        <p className="text-4xl font-bold text-gray-800 mt-2">{totalEnCampo}</p>
-                                    </div>
-                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-blue-500 relative overflow-hidden">
-                                        <h3 className="text-gray-500 text-sm font-semibold uppercase">Recibos Cobrados</h3>
-                                        <p className="text-4xl font-bold text-gray-800 mt-2">{totalCobrados}</p>
-                                    </div>
-                                    <div className="bg-white rounded-xl shadow p-6 border-l-4 border-green-500 bg-green-50 relative overflow-hidden">
-                                        <h3 className="text-green-800 text-sm font-semibold uppercase">Dinero Recaudado</h3>
-                                        <p className="text-4xl font-bold text-green-600 mt-2">S/ {dineroRecaudado.toFixed(2)}</p>
-                                    </div>
-                                </div>
-
-                                {/* TABLA DE RESULTADOS */}
-                                <div className="bg-white rounded-xl shadow overflow-hidden">
-                                    <div className="overflow-x-auto">
-                                        <table className="min-w-full divide-y divide-gray-200">
-                                            <thead className="bg-gray-50">
+                                <!-- TABLA -->
+                                <div class="card-elevated rounded-2xl overflow-hidden">
+                                    <div class="overflow-x-auto">
+                                        <table class="min-w-full divide-y divide-slate-200">
+                                            <thead class="bg-slate-50">
                                                 <tr>
-                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase"># Recibo</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Asesor</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Estado</th>
-                                                    <th className="px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase">Cliente</th>
-                                                    <th className="px-4 py-3 text-right text-xs font-bold text-gray-500 uppercase">Monto</th>
-                                                    <th className="px-4 py-3 text-center text-xs font-bold text-gray-500 uppercase">Acción</th>
+                                                    <th class="px-5 py-3.5 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Recibo</th>
+                                                    <th class="px-5 py-3.5 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Asesor</th>
+                                                    <th class="px-5 py-3.5 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Estado y Marca</th>
+                                                    <th class="px-5 py-3.5 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Cliente (Cifrado)</th>
+                                                    <th class="px-5 py-3.5 text-right text-xs font-bold text-slate-500 uppercase tracking-wider">Monto</th>
+                                                    ${canEdit ? '<th class="px-5 py-3.5 text-center text-xs font-bold text-slate-500 uppercase tracking-wider">Acción</th>' : ''}
                                                 </tr>
                                             </thead>
-                                            <tbody className="bg-white divide-y divide-gray-200">
-                                                {filteredRecibos.length === 0 ? (
-                                                    <tr><td colSpan="6" className="text-center py-8 text-gray-500">No se encontraron recibos con estos filtros.</td></tr>
-                                                ) : filteredRecibos.map(r => (
-                                                    <tr key={r.numero} className="hover:bg-gray-50">
-                                                        <td className="px-4 py-3 whitespace-nowrap font-bold text-gray-900">N° {r.numero}</td>
-                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{r.asesor}</td>
-                                                        <td className="px-4 py-3 whitespace-nowrap">
-                                                            {r.estado === 'En Campo' && <span className="px-2 py-1 bg-yellow-100 text-yellow-800 rounded-md text-xs font-bold">En Campo <span className="font-normal">({r.fechaSalida})</span></span>}
-                                                            {r.estado === 'Cobrado' && <span className="px-2 py-1 bg-green-100 text-green-800 rounded-md text-xs font-bold">Cobrado <span className="font-normal">({r.fechaIngreso})</span></span>}
-                                                            {r.estado === 'Anulado' && <span className="px-2 py-1 bg-red-100 text-red-800 rounded-md text-xs font-bold">Anulado <span className="font-normal">({r.fechaIngreso})</span></span>}
+                                            <tbody class="divide-y divide-slate-100 bg-white">
+                                                ${filtered.length === 0 ? `
+                                                    <tr><td colSpan="${canEdit ? 6 : 5}" class="text-center py-12 text-slate-400 text-sm">No se encontraron recibos en ${esc(state.sedeActiva)} con estos filtros.</td></tr>
+                                                ` : filtered.map(r => `
+                                                    <tr class="hover:bg-slate-50/80 transition">
+                                                        <td class="px-5 py-3.5 whitespace-nowrap font-extrabold text-slate-900 tabular-nums">N° ${r.numero}</td>
+                                                        <td class="px-5 py-3.5 whitespace-nowrap text-sm font-medium text-slate-700">${esc(r.asesor)}</td>
+                                                        <td class="px-5 py-3.5 whitespace-nowrap">
+                                                            ${r.estado === 'En Campo' ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 text-amber-800 border border-amber-200 rounded-full text-xs font-bold"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>En Campo <span class="font-normal text-amber-700">${esc(r.fechaSalida)}</span></span>` : ''}
+                                                            ${r.estado === 'Cobrado' ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-full text-xs font-bold"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Cobrado <span class="font-normal text-emerald-700">${esc(r.fechaIngreso)}</span></span>` : ''}
+                                                            ${r.estado === 'Anulado' ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-red-50 text-red-800 border border-red-200 rounded-full text-xs font-bold"><span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>Anulado <span class="font-normal text-red-700">${esc(r.fechaIngreso)}</span></span>` : ''}
+                                                            ${r.estado === 'Perdido / Inubicado' ? `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-purple-50 text-purple-800 border border-purple-200 rounded-full text-xs font-bold"><span class="w-1.5 h-1.5 rounded-full bg-purple-500"></span>Perdido / Inubicado <span class="font-normal text-purple-700">${esc(r.fechaIngreso)}</span></span>` : ''}
                                                         </td>
-                                                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{r.cliente}</td>
-                                                        <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-right text-gray-900">
-                                                            {r.monto > 0 ? `S/ ${r.monto.toFixed(2)}` : '-'}
-                                                        </td>
-                                                        <td className="px-4 py-3 whitespace-nowrap text-center">
-                                                            <button onClick={() => setEditingRecibo(r)} className="text-blue-600 hover:text-blue-900 font-bold text-sm bg-blue-50 px-3 py-1 rounded">✏️ Editar</button>
-                                                        </td>
+                                                        <td class="px-5 py-3.5 whitespace-nowrap text-sm font-medium text-slate-700">${esc(maskClientName(r.cliente))}</td>
+                                                        <td class="px-5 py-3.5 whitespace-nowrap text-sm font-extrabold text-right text-slate-900 tabular-nums">${r.monto > 0 ? 'S/ ' + parseFloat(r.monto).toFixed(2) : '-'}</td>
+                                                        ${canEdit ? `<td class="px-5 py-3.5 whitespace-nowrap text-center"><button data-edit="${r.numero}" class="btn-edit-recibo text-blue-600 hover:text-blue-800 font-bold text-xs bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition">✏️ Editar</button></td>` : ''}
                                                     </tr>
-                                                ))}
+                                                `).join('')}
                                             </tbody>
                                         </table>
                                     </div>
                                 </div>
                             </div>
-                        )}
+                        ` : ''}
 
-                        {/* PESTAÑA PARÁMETROS */}
-                        {activeTab === 'parametros' && (
-                            <div className="max-w-4xl mx-auto">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    <div className="bg-white rounded-xl shadow-lg border-t-4 border-gray-600 overflow-hidden">
-                                        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200"><h2 className="text-lg font-bold text-gray-800">Agregar Asesor</h2></div>
-                                        <form onSubmit={handleAgregarAsesor} className="p-6">
-                                            <input type="text" required value={nuevoAsesor} onChange={(e) => setNuevoAsesor(e.target.value)} placeholder="Ej: MELISSA" className="w-full border border-gray-300 px-4 py-2 rounded-lg focus:ring-2 focus:ring-gray-500 uppercase mb-4"/>
-                                            <button type="submit" className="w-full bg-gray-800 hover:bg-gray-900 text-white font-bold py-2 px-4 rounded-lg">Guardar</button>
-                                        </form>
+                        ${state.activeTab === 'asignar' && canEdit ? `
+                            <div class="max-w-xl mx-auto card-elevated rounded-3xl overflow-hidden">
+                                <div class="px-6 py-5 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between">
+                                    <div>
+                                        <h2 class="text-lg font-extrabold text-slate-900">📤 Salida de Recibos a Campo</h2>
+                                        <p class="text-xs text-slate-500 mt-0.5">Asesores cargados desde Script Maestro (${esc(state.sedeActiva)})</p>
                                     </div>
-                                    <div className="bg-white rounded-xl shadow-lg border-t-4 border-gray-600 overflow-hidden flex flex-col">
-                                        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200"><h2 className="text-lg font-bold text-gray-800">Registrados ({asesores.length})</h2></div>
-                                        <div className="p-6 flex-1 overflow-y-auto max-h-48">
-                                            <ul className="divide-y divide-gray-200">
-                                                {asesores.map(a => <li key={a} className="py-2 flex justify-between"><span className="font-medium text-gray-800">👤 {a}</span><button onClick={() => setAsesores(asesores.filter(x => x !== a))} className="text-red-500 text-sm font-bold">Eliminar</button></li>)}
-                                            </ul>
+                                    <span class="text-xs font-bold bg-blue-50 text-blue-700 px-3 py-1 rounded-full">${state.asesores.length} asesores</span>
+                                </div>
+                                <form id="form-asignar" class="p-6 space-y-5">
+                                    <div>
+                                        <label class="block text-xs font-bold text-slate-500 uppercase mb-1.5">Asesor de Campo</label>
+                                        <select id="asig-asesor" required class="w-full border border-slate-300 px-4 py-3 rounded-xl bg-slate-50 font-semibold focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none">
+                                            <option value="">-- Seleccionar Asesor de ${esc(state.sedeActiva)} --</option>
+                                            ${state.asesores.map(a => `<option value="${esc(a)}">${esc(a)}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1.5">Desde N°</label>
+                                            <input id="asig-inicio" type="number" value="${esc(state.asigPreviewInicio)}" required placeholder="Ej: 616" class="w-full border border-slate-300 px-4 py-3 rounded-xl font-extrabold tabular-nums bg-slate-50 focus:bg-white" />
+                                        </div>
+                                        <div>
+                                            <label class="block text-xs font-bold text-slate-500 uppercase mb-1.5">Hasta N°</label>
+                                            <input id="asig-fin" type="number" value="${esc(state.asigPreviewFin)}" required placeholder="Ej: 620" class="w-full border border-slate-300 px-4 py-3 rounded-xl font-extrabold tabular-nums bg-slate-50 focus:bg-white" />
                                         </div>
                                     </div>
-                                </div>
-                                <div className="bg-white rounded-xl shadow-lg border-t-4 border-yellow-500 overflow-hidden mt-6">
-                                    <div className="p-6 flex flex-col sm:flex-row gap-4 items-center justify-between bg-yellow-50">
-                                        <p className="text-sm text-yellow-800 font-medium">Sube el CSV de respaldo para recuperar todo.</p>
-                                        <label className="bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-3 px-6 rounded-lg cursor-pointer">
-                                            📂 Subir Backup <input type="file" accept=".csv" className="hidden" onChange={handleRestaurarCSV} />
-                                        </label>
+                                    <div id="asig-preview-box" class="${cantidadPreview > 0 ? '' : 'hidden'} bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold px-4 py-2.5 rounded-xl">
+                                        Se asignarán <strong>${cantidadPreview}</strong> recibos (N° ${pIni} al N° ${pFin}).
                                     </div>
-                                </div>
-                                <div className="mt-8 border-t-2 border-dashed border-gray-300 pt-8 flex justify-center">
-                                    <button onClick={borrarTodo} className="bg-red-50 text-red-600 border border-red-200 font-bold py-2 px-6 rounded-lg">⚠️ Eliminar todos los registros</button>
-                                </div>
-                            </div>
-                        )}
-
-                        {/* PESTAÑA ASIGNAR */}
-                        {activeTab === 'asignar' && (
-                            <div className="max-w-xl mx-auto bg-white rounded-xl shadow-lg overflow-hidden border-t-4 border-blue-500">
-                                <div className="px-6 py-4 border-b border-gray-200 bg-gray-50"><h2 className="text-lg font-bold">📤 Salida de Recibos</h2></div>
-                                <form onSubmit={handleAsignar} className="p-6 space-y-6">
-                                    <select required value={formAsignar.asesor} onChange={e => setFormAsignar({...formAsignar, asesor: e.target.value})} className="w-full border px-4 py-2 rounded-lg"><option value="">-- Asesor --</option>{asesores.map(a => <option key={a} value={a}>{a}</option>)}</select>
-                                    <div className="grid grid-cols-2 gap-4">
-                                        <input type="number" required placeholder="Inicio N°" value={formAsignar.inicio} onChange={e => setFormAsignar({...formAsignar, inicio: e.target.value})} className="w-full border px-4 py-2 rounded-lg"/>
-                                        <input type="number" required placeholder="Final N°" value={formAsignar.fin} onChange={e => setFormAsignar({...formAsignar, fin: e.target.value})} className="w-full border px-4 py-2 rounded-lg"/>
-                                    </div>
-                                    <button type="submit" disabled={!asesores.length} className="w-full font-bold py-3 px-4 rounded-lg bg-blue-600 text-white">Registrar Salida</button>
+                                    <button type="submit" ${!state.asesores.length || state.isLoading ? 'disabled' : ''} class="w-full font-extrabold py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white shadow-lg shadow-blue-600/20 transition">
+                                        Registrar Salida a Campo
+                                    </button>
                                 </form>
                             </div>
-                        )}
+                        ` : ''}
 
-                        {/* PESTAÑA RENDIR */}
-                        {activeTab === 'rendir' && (
-                            <div className="max-w-xl mx-auto bg-white rounded-xl shadow-lg overflow-hidden border-t-4 border-green-500">
-                                <div className="p-6">
-                                    <div className="flex gap-4 mb-4">
-                                        <input type="number" value={formRendir.numeroBusqueda} onChange={e => setFormRendir({...formRendir, numeroBusqueda: e.target.value})} placeholder="Número..." className="flex-1 border px-4 py-2 rounded-lg text-lg font-bold" />
-                                        <button onClick={() => { const f = recibos.find(r => r.numero === parseInt(formRendir.numeroBusqueda)); f ? setReciboEncontrado(f) : alert("No encontrado"); }} className="bg-gray-800 text-white font-bold py-2 px-6 rounded-lg">Buscar</button>
-                                    </div>
-                                    {reciboEncontrado && (
-                                        <div className="mt-6 border border-green-200 rounded-lg p-5 bg-green-50">
-                                            <h3 className="font-bold text-green-900 text-xl mb-1">N° {reciboEncontrado.numero} - {reciboEncontrado.asesor}</h3>
-                                            {reciboEncontrado.estado === 'En Campo' ? (
-                                                <form onSubmit={handleRendir} className="space-y-4 pt-4">
-                                                    <input type="text" required value={formRendir.cliente} onChange={e => setFormRendir({...formRendir, cliente: e.target.value})} className="w-full border px-4 py-2 rounded-lg uppercase" placeholder="Cliente"/>
-                                                    <input type="number" step="0.01" required value={formRendir.monto} onChange={e => setFormRendir({...formRendir, monto: e.target.value})} className="w-full border px-4 py-2 rounded-lg text-xl font-bold" placeholder="Monto (S/)"/>
-                                                    <button type="submit" className="w-full bg-green-600 text-white font-bold py-3 rounded-lg">Rendir Pago</button>
-                                                </form>
-                                            ) : (<div className="pt-4 text-sm text-gray-700">Recibo <strong>{reciboEncontrado.estado}</strong>. Si hay error, ve al Dashboard a Editarlo.</div>)}
+                        ${state.activeTab === 'rendir' && canEdit ? `
+                            <div class="grid grid-cols-1 lg:grid-cols-5 gap-6 max-w-5xl mx-auto">
+                                <div class="lg:col-span-3 card-elevated rounded-3xl overflow-hidden">
+                                    <div class="px-6 py-4 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between gap-3 flex-wrap">
+                                        <div>
+                                            <h2 class="text-lg font-extrabold text-slate-900">📥 Ingreso / Rendición de Recibo</h2>
+                                            <p class="text-xs text-slate-500">Busca clientes por similitud o registra uno nuevo (${esc(state.sedeActiva)})</p>
                                         </div>
-                                    )}
+                                        <button id="btn-open-cliente-modal" type="button" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl shadow-sm">
+                                            ➕ Nuevo Cliente
+                                        </button>
+                                    </div>
+                                    <div class="p-6">
+                                        <div class="flex gap-3 mb-4">
+                                            <input id="rendir-num" type="number" value="${state.reciboEncontrado ? state.reciboEncontrado.numero : ''}" placeholder="N° de recibo..." class="flex-1 border border-slate-300 px-4 py-2.5 rounded-xl text-lg font-extrabold tabular-nums bg-slate-50 focus:bg-white" />
+                                            <button id="btn-buscar-recibo" type="button" class="bg-slate-900 hover:bg-slate-800 text-white font-bold py-2.5 px-6 rounded-xl">Buscar</button>
+                                        </div>
+                                        ${state.reciboEncontrado ? `
+                                            <div class="mt-4 border border-emerald-200 rounded-2xl p-5 bg-emerald-50/70">
+                                                <div class="flex justify-between items-start mb-3">
+                                                    <div>
+                                                        <h3 class="font-extrabold text-emerald-950 text-xl tabular-nums">Recibo N° ${state.reciboEncontrado.numero}</h3>
+                                                        <p class="text-xs font-semibold text-emerald-800">Asesor: ${esc(state.reciboEncontrado.asesor)} · Salida: ${esc(state.reciboEncontrado.fechaSalida)}</p>
+                                                    </div>
+                                                    <span class="px-2.5 py-1 rounded-full text-xs font-bold ${state.reciboEncontrado.estado === 'En Campo' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-200 text-emerald-900'}">${esc(state.reciboEncontrado.estado)}</span>
+                                                </div>
+                                                ${state.reciboEncontrado.estado === 'En Campo' ? `
+                                                    <form id="form-rendir" class="space-y-4 mt-4">
+                                                        <div class="relative">
+                                                            <div class="flex justify-between items-center mb-1">
+                                                                <label class="block text-xs font-bold text-emerald-900 uppercase">Buscar Cliente (Lista cifrada por seguridad)</label>
+                                                                ${state.rendirClienteSeleccionado ? '<span class="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">✓ Seleccionado</span>' : ''}
+                                                            </div>
+                                                            <input id="rendir-cliente" type="text" autocomplete="off" value="${esc(state.rendirClienteSearch)}" class="w-full border border-emerald-300 px-4 py-2.5 rounded-xl uppercase bg-white font-semibold" placeholder="Ej: jose saenz o saenz vargas..." />
+                                                            ${state.rendirShowSugerencias ? `
+                                                                <div id="clientes-dropdown" class="mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100">
+                                                                    ${clientesSugeridos.length === 0 ? `
+                                                                        <div class="px-3.5 py-2.5 text-xs text-slate-500">Sin coincidencias en ${esc(state.sedeActiva)}.</div>
+                                                                    ` : clientesSugeridos.map(c => `
+                                                                        <button type="button" data-cli-id="${esc(c.id)}" data-cli-name="${esc(c.nombre)}" class="btn-pick-cliente w-full text-left px-3.5 py-2.5 text-xs hover:bg-emerald-50 flex justify-between items-center">
+                                                                            <span class="font-bold text-slate-800">${esc(maskClientObjOrString(c))}</span>
+                                                                            <span class="text-[10px] text-emerald-700 font-semibold">Seleccionar</span>
+                                                                        </button>
+                                                                    `).join('')}
+                                                                    <button id="btn-registrar-cliente-inline" type="button" class="w-full text-left px-3.5 py-2.5 text-xs bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold flex items-center gap-2">
+                                                                        <span>➕</span>
+                                                                        <span>Registrar nuevo cliente (nombres y apellidos)</span>
+                                                                    </button>
+                                                                </div>
+                                                            ` : ''}
+                                                        </div>
+                                                        <div>
+                                                            <label class="block text-xs font-bold text-emerald-900 uppercase mb-1">Monto Cobrado (S/)</label>
+                                                            <input id="rendir-monto" type="number" step="0.01" required class="w-full border border-emerald-300 px-4 py-2.5 rounded-xl text-xl font-extrabold bg-white tabular-nums" placeholder="0.00" />
+                                                        </div>
+                                                        <div class="flex flex-col sm:flex-row gap-2.5">
+                                                            <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl shadow-md shadow-emerald-600/20">Confirmar Cobro</button>
+                                                            <button id="btn-marcar-perdido" type="button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-4 rounded-xl text-sm">🟣 Perdido / Inubicado</button>
+                                                        </div>
+                                                    </form>
+                                                ` : `<div class="text-sm text-slate-700 mt-2">Este recibo ya figura como <strong>${esc(state.reciboEncontrado.estado)}</strong>. Si hubo un error, edítalo desde el Dashboard.</div>`}
+                                            </div>
+                                        ` : ''}
+                                    </div>
+                                </div>
+
+                                <div class="lg:col-span-2 card-elevated rounded-3xl overflow-hidden flex flex-col">
+                                    <div class="px-5 py-4 border-b border-slate-100 bg-slate-50/80 flex justify-between items-center">
+                                        <h3 class="text-sm font-extrabold text-slate-800">🟡 Pendientes en Campo</h3>
+                                        <span class="text-xs font-bold bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-full">${pendientesCampo.length}</span>
+                                    </div>
+                                    <div class="p-3 overflow-y-auto max-h-96 divide-y divide-slate-100">
+                                        ${pendientesCampo.length === 0 ? '<p class="text-xs text-slate-400 text-center py-8">No hay recibos pendientes en campo.</p>' :
+                                        pendientesCampo.map(p => `
+                                            <button data-pick="${p.numero}" class="btn-pick-pendiente w-full text-left px-3 py-2.5 rounded-xl hover:bg-emerald-50 transition flex items-center justify-between group">
+                                                <div>
+                                                    <div class="font-extrabold text-sm text-slate-800 group-hover:text-emerald-700 tabular-nums">N° ${p.numero}</div>
+                                                    <div class="text-xs text-slate-500">${esc(p.asesor)}</div>
+                                                </div>
+                                                <span class="text-xs font-bold text-emerald-700 opacity-0 group-hover:opacity-100 transition">Rendir →</span>
+                                            </button>
+                                        `).join('')}
+                                    </div>
                                 </div>
                             </div>
-                        )}
+                        ` : ''}
+
+                        ${state.activeTab === 'gerencia' && isGerente ? `
+                            <div class="card-elevated p-6 rounded-3xl">
+                                <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
+                                    <div>
+                                        <h2 class="text-xl font-extrabold text-slate-900">👑 Control Gerencial de Accesos y Llenado</h2>
+                                        <p class="text-sm text-slate-500 mt-1">Solo el personal de <strong>Caja</strong> puede ver su sede por defecto. Habilita aquí quién tiene permiso para <strong>Ver</strong> y quién puede <strong>Llenar/Editar</strong>.</p>
+                                    </div>
+                                    <button id="btn-sync-maestro" class="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2.5 rounded-xl text-sm whitespace-nowrap shadow-sm">🔄 Sincronizar Script Maestro</button>
+                                </div>
+
+                                <div class="flex flex-col sm:flex-row gap-3 mb-5">
+                                    <input id="gerencia-search" type="text" value="${esc(state.busquedaUsuarioGerencia)}" placeholder="🔍 Buscar usuario, nombre o cargo..." class="flex-1 border border-slate-300 rounded-xl px-4 py-2.5 text-sm outline-none bg-slate-50 focus:bg-white" />
+                                    <select id="gerencia-sede" class="border border-slate-300 rounded-xl px-4 py-2.5 text-sm font-bold bg-slate-50">
+                                        <option value="TODAS">Todas las Sedes</option>
+                                        ${state.sedesDisponibles.map(s => `<option value="${esc(s)}" ${state.filtroGerenciaSede === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
+                                    </select>
+                                </div>
+
+                                <div class="overflow-x-auto">
+                                    <table class="min-w-full divide-y divide-slate-200">
+                                        <thead class="bg-slate-50">
+                                            <tr>
+                                                <th class="px-4 py-3 text-left text-xs font-bold text-slate-500 uppercase">Usuario</th>
+                                                <th class="px-4 py-3 text-left text-xs font-bold text-slate-500 uppercase">Cargo / Área</th>
+                                                <th class="px-4 py-3 text-left text-xs font-bold text-slate-500 uppercase">Sede / Celular</th>
+                                                <th class="px-4 py-3 text-center text-xs font-bold text-slate-500 uppercase">Puede Ver</th>
+                                                <th class="px-4 py-3 text-center text-xs font-bold text-slate-500 uppercase">Puede Llenar / Editar</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="bg-white divide-y divide-slate-100">
+                                            ${usuariosFiltrados.map(u => `
+                                                <tr class="hover:bg-slate-50">
+                                                    <td class="px-4 py-3">
+                                                        <div class="font-bold text-slate-900 text-sm">${esc(u.usuario)}</div>
+                                                        <div class="text-xs text-slate-500">${esc(u.nombreCompleto)}</div>
+                                                    </td>
+                                                    <td class="px-4 py-3 text-xs">
+                                                        <div class="font-semibold text-slate-800">${esc(u.cargo)}</div>
+                                                        <div class="text-slate-500">${esc(u.area)}</div>
+                                                    </td>
+                                                    <td class="px-4 py-3">
+                                                        <span class="px-2.5 py-0.5 bg-slate-100 text-slate-800 rounded-lg text-xs font-bold">${esc(u.sede)}</span>
+                                                        <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${u.celular ? '📱 ' + esc(u.celular) : '-'}</div>
+                                                    </td>
+                                                    <td class="px-4 py-3 text-center">
+                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' :
+                                                        `<button data-perm-user="${esc(u.usuario)}" data-perm-field="puedeVer" class="btn-toggle-perm px-3.5 py-1.5 rounded-full text-xs font-bold transition ${u.puedeVer ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${u.puedeVer ? '✅ Habilitado' : '⛔ Bloqueado'}</button>`}
+                                                    </td>
+                                                    <td class="px-4 py-3 text-center">
+                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' :
+                                                        `<button data-perm-user="${esc(u.usuario)}" data-perm-field="puedeLlenar" class="btn-toggle-perm px-3.5 py-1.5 rounded-full text-xs font-bold transition ${u.puedeLlenar ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${u.puedeLlenar ? '✏️ Puede Llenar' : '🔒 Solo Lectura'}</button>`}
+                                                    </td>
+                                                </tr>
+                                            `).join('')}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        ` : ''}
                     </main>
                 </div>
-            );
+            `;
+
+            // Bind de eventos tras render
+            document.getElementById('btn-logout').addEventListener('click', doLogout);
+            document.getElementById('btn-wa-gerencia-top').addEventListener('click', abrirModalWhatsAppGerencia);
+            const selSede = document.getElementById('select-sede-gerente');
+            if (selSede) selSede.addEventListener('change', (e) => cambiarSede(e.target.value));
+
+            document.querySelectorAll('.nav-tab').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    state.activeTab = btn.dataset.tab;
+                    if (state.activeTab === 'gerencia') cargarPanelGerencia();
+                    else render();
+                });
+            });
+
+            if (state.waModal) {
+                document.getElementById('btn-close-wa').addEventListener('click', () => { state.waModal = null; render(); });
+                document.getElementById('btn-copy-wa').addEventListener('click', () => copiarTextoSeguro(state.waModal.mensaje));
+                const selGer = document.getElementById('select-wa-gerente');
+                if (selGer) {
+                    selGer.addEventListener('change', (e) => {
+                        const cel = e.target.value;
+                        const foundG = state.waModal.opcionesDestinatario.find(g => g.celular === cel);
+                        state.waModal.celular = cel;
+                        if (foundG) state.waModal.destinatario = foundG.nombre;
+                        render();
+                    });
+                }
+            }
+
+            if (state.showClienteModal) {
+                document.getElementById('btn-cancel-cliente').addEventListener('click', () => { state.showClienteModal = false; render(); });
+                document.getElementById('form-nuevo-cliente').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    registrarClienteDetallado(
+                        document.getElementById('cli-p1').value,
+                        document.getElementById('cli-p2').value,
+                        document.getElementById('cli-a1').value,
+                        document.getElementById('cli-a2').value,
+                        document.getElementById('cli-dni').value
+                    );
+                });
+            }
+
+            if (state.editingRecibo) {
+                document.getElementById('btn-cancel-edit').addEventListener('click', () => { state.editingRecibo = null; render(); });
+                document.getElementById('edit-form').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    guardarEdicion(
+                        document.getElementById('edit-estado').value,
+                        document.getElementById('edit-cliente').value,
+                        document.getElementById('edit-monto').value
+                    );
+                });
+            }
+
+            if (state.activeTab === 'dashboard') {
+                const btnWaGerCard = document.getElementById('btn-wa-gerencia-card');
+                if (btnWaGerCard) btnWaGerCard.addEventListener('click', abrirModalWhatsAppGerencia);
+                document.querySelectorAll('.btn-wa-asesor').forEach(b => {
+                    b.addEventListener('click', () => abrirModalWhatsAppAsesor(b.dataset.waAsesor));
+                });
+
+                document.getElementById('dash-search').addEventListener('input', (e) => { state.searchTerm = e.target.value; render(); });
+                document.getElementById('dash-asesor').addEventListener('change', (e) => { state.filterAsesor = e.target.value; render(); });
+                document.getElementById('dash-estado').addEventListener('change', (e) => { state.filterEstado = e.target.value; render(); });
+                document.getElementById('btn-excel').addEventListener('click', exportarExcel);
+                document.getElementById('btn-pdf').addEventListener('click', generarPDF);
+                document.querySelectorAll('.btn-time-mode').forEach(b => b.addEventListener('click', () => { state.filterTimeMode = b.dataset.time; render(); }));
+                const dDay = document.getElementById('input-date-day');
+                if (dDay) dDay.addEventListener('change', (e) => { state.dateDay = e.target.value; render(); });
+                const dMon = document.getElementById('input-date-month');
+                if (dMon) dMon.addEventListener('change', (e) => { state.dateMonth = e.target.value; render(); });
+                const dSt = document.getElementById('input-date-start');
+                if (dSt) dSt.addEventListener('change', (e) => { state.dateStart = e.target.value; render(); });
+                const dEn = document.getElementById('input-date-end');
+                if (dEn) dEn.addEventListener('change', (e) => { state.dateEnd = e.target.value; render(); });
+                document.querySelectorAll('.btn-edit-recibo').forEach(b => {
+                    b.addEventListener('click', () => {
+                        const num = parseInt(b.dataset.edit, 10);
+                        state.editingRecibo = state.recibos.find(r => r.numero === num) || null;
+                        render();
+                    });
+                });
+            }
+
+            if (state.activeTab === 'asignar' && canEdit) {
+                const updPreview = () => {
+                    state.asigPreviewInicio = document.getElementById('asig-inicio').value;
+                    state.asigPreviewFin = document.getElementById('asig-fin').value;
+                    const pI = parseInt(state.asigPreviewInicio, 10);
+                    const pF = parseInt(state.asigPreviewFin, 10);
+                    const box = document.getElementById('asig-preview-box');
+                    if (!isNaN(pI) && !isNaN(pF) && pF >= pI) {
+                        box.classList.remove('hidden');
+                        box.innerHTML = `Se asignarán <strong>${pF - pI + 1}</strong> recibos (N° ${pI} al N° ${pF}).`;
+                    } else box.classList.add('hidden');
+                };
+                document.getElementById('asig-inicio').addEventListener('input', updPreview);
+                document.getElementById('asig-fin').addEventListener('input', updPreview);
+                document.getElementById('form-asignar').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    asignarRango(document.getElementById('asig-asesor').value, document.getElementById('asig-inicio').value, document.getElementById('asig-fin').value);
+                });
+            }
+
+            if (state.activeTab === 'rendir' && canEdit) {
+                document.getElementById('btn-open-cliente-modal').addEventListener('click', () => { state.showClienteModal = true; render(); });
+                document.getElementById('btn-buscar-recibo').addEventListener('click', () => {
+                    const n = parseInt(document.getElementById('rendir-num').value, 10);
+                    state.reciboEncontrado = state.recibos.find(r => r.numero === n) || null;
+                    state.rendirClienteSearch = ''; state.rendirClienteSeleccionado = null; state.rendirShowSugerencias = false;
+                    if (!state.reciboEncontrado) showToast(`Recibo no encontrado en ${state.sedeActiva}.`, "error");
+                    else render();
+                });
+                document.querySelectorAll('.btn-pick-pendiente').forEach(b => {
+                    b.addEventListener('click', () => {
+                        const n = parseInt(b.dataset.pick, 10);
+                        state.reciboEncontrado = state.recibos.find(r => r.numero === n) || null;
+                        state.rendirClienteSearch = ''; state.rendirClienteSeleccionado = null; state.rendirShowSugerencias = false;
+                        render();
+                    });
+                });
+
+                const inpCli = document.getElementById('rendir-cliente');
+                if (inpCli) {
+                    inpCli.addEventListener('focus', () => { if (!state.rendirShowSugerencias) { state.rendirShowSugerencias = true; render(); } });
+                    inpCli.addEventListener('input', (e) => {
+                        state.rendirClienteSearch = e.target.value;
+                        state.rendirClienteSeleccionado = null;
+                        state.rendirShowSugerencias = true;
+                        render();
+                    });
+                }
+                document.querySelectorAll('.btn-pick-cliente').forEach(b => {
+                    b.addEventListener('click', () => {
+                        const cObj = (state.clientes || []).find(c => c.nombre === b.dataset.cliName);
+                        state.rendirClienteSeleccionado = cObj || { nombre: b.dataset.cliName };
+                        state.rendirClienteSearch = maskClientObjOrString(state.rendirClienteSeleccionado);
+                        state.rendirShowSugerencias = false;
+                        render();
+                    });
+                });
+                const btnRegInline = document.getElementById('btn-registrar-cliente-inline');
+                if (btnRegInline) btnRegInline.addEventListener('click', () => { state.showClienteModal = true; render(); });
+                const btnPerdido = document.getElementById('btn-marcar-perdido');
+                if (btnPerdido) btnPerdido.addEventListener('click', () => rendirRecibo(0, 'Perdido / Inubicado'));
+                const fRen = document.getElementById('form-rendir');
+                if (fRen) {
+                    fRen.addEventListener('submit', (e) => {
+                        e.preventDefault();
+                        rendirRecibo(document.getElementById('rendir-monto').value, 'Cobrado');
+                    });
+                }
+            }
+
+            if (state.activeTab === 'gerencia' && isGerente) {
+                document.getElementById('gerencia-search').addEventListener('input', (e) => { state.busquedaUsuarioGerencia = e.target.value; render(); });
+                document.getElementById('gerencia-sede').addEventListener('change', (e) => { state.filtroGerenciaSede = e.target.value; render(); });
+                document.getElementById('btn-sync-maestro').addEventListener('click', async () => {
+                    state.isLoading = true; render();
+                    try {
+                        const res = await callApi({ action: 'sincronizarUsuarios', token: state.session.token, usuario: state.session.user.usuario });
+                        if (res.status === 'ok') { state.usuariosPermisos = res.usuarios || []; showToast("Usuarios sincronizados con Script Maestro."); }
+                    } finally { state.isLoading = false; render(); }
+                });
+                document.querySelectorAll('.btn-toggle-perm').forEach(b => {
+                    b.addEventListener('click', () => togglePermiso(b.dataset.permUser, b.dataset.permField));
+                });
+            }
+
+            if (activeId) {
+                const el = document.getElementById(activeId);
+                if (el) {
+                    el.focus({ preventScroll: true });
+                    if (selStart !== null && typeof el.setSelectionRange === 'function') {
+                        try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
+                    }
+                }
+            }
         }
 
-        const root = ReactDOM.createRoot(document.getElementById('root'));
-        root.render(<SistemaRecibos />);
+        // Revalidación obligatoria en vivo contra el Script Maestro al abrir la app
+        (async function init() {
+            if (!state.session) {
+                render();
+                return;
+            }
+
+            state.validatingSession = true; render();
+            try {
+                const res = await callApi({
+                    action: 'validateSession',
+                    token: state.session.token,
+                    usuario: state.session.user.usuario,
+                    sede: state.session.sedeActiva
+                });
+                if (res.status === 'ok') {
+                    persistSession({ token: res.token, user: res.user, sedeActiva: res.sedeActiva, sedesDisponibles: res.sedesDisponibles }, Boolean(safeStorage.get(localStorage, 'crediban_recibos_prod_session')));
+                    state.sedeActiva = res.sedeActiva;
+                    state.sedesDisponibles = res.sedesDisponibles || [res.sedeActiva];
+                    state.recibos = res.data || [];
+                    state.asesores = res.asesores || [];
+                    state.asesoresInfo = res.asesoresInfo || (res.asesores || []).map(n => ({ nombre: n, celular: '' }));
+                    state.gerentesInfo = res.gerentesInfo || [];
+                    state.clientes = res.clientes || [];
+                    state.activeTab = getDefaultTabForUser(res.user);
+                } else {
+                    clearSession();
+                    state.loginError = res.message || "Tu sesión fue cerrada o tu usuario fue deshabilitado.";
+                }
+            } catch (e) {
+                showToast("Error al validar sesión con Google Sheets.", "error");
+            } finally {
+                state.validatingSession = false;
+                render();
+            }
+        })();
     </script>
 </body>
 </html>
