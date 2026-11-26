@@ -124,6 +124,7 @@
             usuariosPermisos: [],
             filtroGerenciaSede: 'TODAS',
             busquedaUsuarioGerencia: '',
+            savingPermKey: null,
             toast: null
         };
 
@@ -628,18 +629,36 @@
         }
 
         async function togglePermiso(targetUser, campo) {
+            if (state.savingPermKey) return;
             const uObj = state.usuariosPermisos.find(u => u.usuario === targetUser);
             if (!uObj) return;
             const newVer = campo === 'puedeVer' ? !uObj.puedeVer : (!uObj.puedeLlenar ? true : uObj.puedeVer);
             const newLlenar = campo === 'puedeLlenar' ? !uObj.puedeLlenar : (!newVer ? false : uObj.puedeLlenar);
 
-            state.isLoading = true; render();
+            state.savingPermKey = targetUser + ':' + campo;
+            state.isLoading = true;
+            render();
             try {
                 const res = await callApi({ action: 'guardarPermisoUsuario', token: state.session.token, usuario: state.session.user.usuario, targetUsuario: targetUser, puedeVer: newVer, puedeLlenar: newLlenar });
-                if (res.status === 'ok') { state.usuariosPermisos = res.usuarios || []; showToast(`Permisos guardados para ${targetUser}`); }
-                else showToast(res.message, "error");
-            } catch (e) { showToast("Error al guardar permiso.", "error"); }
-            finally { state.isLoading = false; render(); }
+                if (res.status === 'ok') {
+                    if (res.updated) {
+                        state.usuariosPermisos = state.usuariosPermisos.map(u =>
+                            u.usuario === res.updated.usuario ? { ...u, puedeVer: res.updated.puedeVer, puedeLlenar: res.updated.puedeLlenar } : u
+                        );
+                    } else if (res.usuarios) {
+                        state.usuariosPermisos = res.usuarios;
+                    }
+                    showToast(`Permisos guardados para ${targetUser}`);
+                } else {
+                    showToast(res.message || "No se pudo guardar.", "error");
+                }
+            } catch (e) {
+                showToast("Error al guardar permiso.", "error");
+            } finally {
+                state.savingPermKey = null;
+                state.isLoading = false;
+                render();
+            }
         }
 
         async function cargarPanelGerencia() {
@@ -867,6 +886,12 @@
 
             root.innerHTML = `
                 <div class="min-h-screen pb-16">
+                    ${state.isLoading ? `
+                        <div class="fixed top-4 right-4 z-50 bg-slate-900/95 text-white px-4 py-2 rounded-full shadow-xl text-xs font-bold flex items-center gap-2 border border-white/15">
+                            <span class="inline-block w-3.5 h-3.5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin"></span>
+                            <span>Procesando...</span>
+                        </div>
+                    ` : ''}
                     ${state.toast ? `
                         <div class="fixed bottom-5 right-5 z-50 px-5 py-3 rounded-2xl shadow-xl font-semibold text-sm text-white flex items-center gap-2.5 ${state.toast.type === 'error' ? 'bg-red-600' : 'bg-slate-900'}">
                             <span>${state.toast.type === 'error' ? '⚠️' : '✅'}</span>
@@ -1363,9 +1388,9 @@
                                 <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6">
                                     <div>
                                         <h2 class="text-xl font-extrabold text-slate-900">👑 Control Gerencial de Accesos y Llenado</h2>
-                                        <p class="text-sm text-slate-500 mt-1">Solo el personal de <strong>Caja</strong> puede ver su sede por defecto. Habilita aquí quién tiene permiso para <strong>Ver</strong> y quién puede <strong>Llenar/Editar</strong>.</p>
+                                        <p class="text-sm text-slate-500 mt-1">El personal de <strong>Caja</strong> puede ver y llenar/editar su sede por defecto. Los <strong>Asesores</strong> están bloqueados salvo que los habilites aquí.</p>
                                     </div>
-                                    <button id="btn-sync-maestro" class="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2.5 rounded-xl text-sm whitespace-nowrap shadow-sm">🔄 Sincronizar Script Maestro</button>
+                                    <button id="btn-sync-maestro" ${state.isLoading ? 'disabled' : ''} class="bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white font-bold px-4 py-2.5 rounded-xl text-sm whitespace-nowrap shadow-sm inline-flex items-center gap-2">${state.isLoading ? '<span class="inline-block w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>Sincronizando...' : '🔄 Sincronizar Script Maestro'}</button>
                                 </div>
 
                                 <div class="flex flex-col sm:flex-row gap-3 mb-5">
@@ -1403,12 +1428,18 @@
                                                         <div class="text-[11px] text-slate-500 mt-1 tabular-nums">${u.celular ? '📱 ' + esc(u.celular) : '-'}</div>
                                                     </td>
                                                     <td class="px-4 py-3 text-center">
-                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' :
-                                                        `<button data-perm-user="${esc(u.usuario)}" data-perm-field="puedeVer" class="btn-toggle-perm px-3.5 py-1.5 rounded-full text-xs font-bold transition ${u.puedeVer ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${u.puedeVer ? '✅ Habilitado' : '⛔ Bloqueado'}</button>`}
+                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' : (() => {
+                                                            const busy = state.savingPermKey === (u.usuario + ':puedeVer');
+                                                            const disabledRow = state.savingPermKey && state.savingPermKey.startsWith(u.usuario + ':');
+                                                            return `<button ${disabledRow ? 'disabled' : ''} data-perm-user="${esc(u.usuario)}" data-perm-field="puedeVer" class="btn-toggle-perm inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition disabled:opacity-70 ${u.puedeVer ? 'bg-emerald-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${busy ? '<span class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin"></span>Guardando...' : (u.puedeVer ? '✅ Habilitado' : '⛔ Bloqueado')}</button>`;
+                                                        })()}
                                                     </td>
                                                     <td class="px-4 py-3 text-center">
-                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' :
-                                                        `<button data-perm-user="${esc(u.usuario)}" data-perm-field="puedeLlenar" class="btn-toggle-perm px-3.5 py-1.5 rounded-full text-xs font-bold transition ${u.puedeLlenar ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${u.puedeLlenar ? '✏️ Puede Llenar' : '🔒 Solo Lectura'}</button>`}
+                                                        ${u.esGerente ? '<span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-1 rounded-full">Global</span>' : (() => {
+                                                            const busy = state.savingPermKey === (u.usuario + ':puedeLlenar');
+                                                            const disabledRow = state.savingPermKey && state.savingPermKey.startsWith(u.usuario + ':');
+                                                            return `<button ${disabledRow ? 'disabled' : ''} data-perm-user="${esc(u.usuario)}" data-perm-field="puedeLlenar" class="btn-toggle-perm inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition disabled:opacity-70 ${u.puedeLlenar ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-200 text-slate-600 hover:bg-slate-300'}">${busy ? '<span class="inline-block w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin"></span>Guardando...' : (u.puedeLlenar ? '✏️ Puede Llenar' : '🔒 Solo Lectura')}</button>`;
+                                                        })()}
                                                     </td>
                                                 </tr>
                                             `).join('')}
