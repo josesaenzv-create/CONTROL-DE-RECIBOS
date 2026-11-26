@@ -1,4 +1,4 @@
-
+<!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
@@ -96,6 +96,7 @@
             })(),
             validatingSession: false,
             isLoading: false,
+            loadingMessage: 'Procesando...',
             loginError: '',
             mantenerSesion: true,
             activeTab: 'dashboard',
@@ -202,6 +203,12 @@
             state.session = null;
             safeStorage.remove(localStorage, 'crediban_recibos_prod_session');
             safeStorage.remove(sessionStorage, 'crediban_recibos_prod_session');
+        }
+
+        function setLoading(active, msg = 'Procesando...') {
+            state.isLoading = active;
+            if (active) state.loadingMessage = msg;
+            render();
         }
 
         function showToast(msg, type = 'success') {
@@ -534,7 +541,7 @@
             state.rendirClienteSeleccionado = null;
             state.rendirClienteSearch = '';
             state.filterAsesor = 'Todos';
-            state.isLoading = true; render();
+            setLoading(true, 'Cargando registros de ' + nuevaSede + '...');
             try {
                 const res = await callApi({ action: 'getData', token: state.session.token, usuario: state.session.user.usuario, sede: nuevaSede });
                 if (res.status === 'ok') {
@@ -556,7 +563,7 @@
             const doc = dni.trim() || '-';
             if (!p1 || !a1) { showToast("Primer nombre y apellido paterno son obligatorios.", "error"); return; }
 
-            state.isLoading = true; render();
+            setLoading(true, 'Guardando cliente en Google Sheets...');
             try {
                 const res = await callApi({
                     action: 'registrarCliente', token: state.session.token, usuario: state.session.user.usuario,
@@ -581,7 +588,7 @@
             const fin = parseInt(finStr, 10);
             if (!asesor || isNaN(inicio) || isNaN(fin) || inicio > fin) { showToast("Verifica el asesor y el rango.", "error"); return; }
 
-            state.isLoading = true; render();
+            setLoading(true, 'Registrando salida de recibos...');
             try {
                 const res = await callApi({ action: 'asignarRango', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, asesor, inicio, fin });
                 if (res.status === 'ok') {
@@ -601,7 +608,7 @@
                 showToast("Selecciona o registra un cliente de la lista e ingresa un monto válido.", "error");
                 return;
             }
-            state.isLoading = true; render();
+            setLoading(true, estadoDestino === 'Cobrado' ? 'Confirmando cobro en caja...' : 'Marcando recibo como ' + estadoDestino + '...');
             try {
                 const res = await callApi({ action: 'rendirRecibo', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, numero: state.reciboEncontrado.numero, estado: estadoDestino, cliente: clienteNombre, monto });
                 if (res.status === 'ok') {
@@ -619,7 +626,7 @@
             if (!ed) return;
             const cliente = clienteRaw.trim().toUpperCase().replace(/\s+/g, ' ') || '-';
             const monto = parseFloat(montoRaw) || 0;
-            state.isLoading = true; render();
+            setLoading(true, 'Guardando cambios del recibo...');
             try {
                 const res = await callApi({ action: 'editarRecibo', token: state.session.token, usuario: state.session.user.usuario, sede: state.sedeActiva, numero: ed.numero, estado, cliente, monto });
                 if (res.status === 'ok') { state.recibos = res.data || []; state.editingRecibo = null; showToast(res.message); }
@@ -636,8 +643,7 @@
             const newLlenar = campo === 'puedeLlenar' ? !uObj.puedeLlenar : (!newVer ? false : uObj.puedeLlenar);
 
             state.savingPermKey = targetUser + ':' + campo;
-            state.isLoading = true;
-            render();
+            setLoading(true, 'Actualizando permisos de ' + targetUser + '...');
             try {
                 const res = await callApi({ action: 'guardarPermisoUsuario', token: state.session.token, usuario: state.session.user.usuario, targetUsuario: targetUser, puedeVer: newVer, puedeLlenar: newLlenar });
                 if (res.status === 'ok') {
@@ -662,7 +668,7 @@
         }
 
         async function cargarPanelGerencia() {
-            state.isLoading = true; render();
+            setLoading(true, 'Cargando panel gerencial...');
             try {
                 const res = await callApi({ action: 'getPermisosPanel', token: state.session.token, usuario: state.session.user.usuario });
                 if (res.status === 'ok') state.usuariosPermisos = res.usuarios || [];
@@ -887,13 +893,18 @@
             root.innerHTML = `
                 <div class="min-h-screen pb-16">
                     ${state.isLoading ? `
-                        <div class="fixed top-4 right-4 z-50 bg-slate-900/95 text-white px-4 py-2 rounded-full shadow-xl text-xs font-bold flex items-center gap-2 border border-white/15">
-                            <span class="inline-block w-3.5 h-3.5 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin"></span>
-                            <span>Procesando...</span>
+                        <div class="fixed inset-0 z-[100] bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+                            <div class="bg-white rounded-3xl shadow-2xl px-8 py-6 flex flex-col items-center gap-3.5 max-w-xs w-full border border-emerald-100">
+                                <div class="w-12 h-12 rounded-full border-4 border-emerald-100 border-t-emerald-600 animate-spin"></div>
+                                <div class="text-center">
+                                    <p class="text-sm font-extrabold text-slate-900">${esc(state.loadingMessage || 'Procesando...')}</p>
+                                    <p class="text-xs text-slate-500 mt-1">Conectando con la base de datos CREDIBAN</p>
+                                </div>
+                            </div>
                         </div>
                     ` : ''}
                     ${state.toast ? `
-                        <div class="fixed bottom-5 right-5 z-50 px-5 py-3 rounded-2xl shadow-xl font-semibold text-sm text-white flex items-center gap-2.5 ${state.toast.type === 'error' ? 'bg-red-600' : 'bg-slate-900'}">
+                        <div class="fixed bottom-5 right-5 z-[110] px-5 py-3 rounded-2xl shadow-2xl font-semibold text-sm text-white flex items-center gap-2.5 ${state.toast.type === 'error' ? 'bg-red-600' : 'bg-slate-900'}">
                             <span>${state.toast.type === 'error' ? '⚠️' : '✅'}</span>
                             <span>${esc(state.toast.msg)}</span>
                         </div>
@@ -1021,7 +1032,7 @@
                                     </div>
                                     <div class="flex gap-3 pt-2">
                                         <button id="btn-cancel-edit" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold py-2.5 rounded-xl">Cancelar</button>
-                                        <button type="submit" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl">Guardar Cambios</button>
+                                        <button type="submit" ${state.isLoading ? 'disabled' : ''} class="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-2.5 rounded-xl">${state.isLoading ? 'Guardando...' : 'Guardar Cambios'}</button>
                                     </div>
                                 </form>
                             </div>
@@ -1352,8 +1363,8 @@
                                                             <input id="rendir-monto" type="number" step="0.01" required class="w-full border border-emerald-300 px-4 py-2.5 rounded-xl text-xl font-extrabold bg-white tabular-nums" placeholder="0.00" />
                                                         </div>
                                                         <div class="flex flex-col sm:flex-row gap-2.5">
-                                                            <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl shadow-md shadow-emerald-600/20">Confirmar Cobro</button>
-                                                            <button id="btn-marcar-perdido" type="button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-4 rounded-xl text-sm">🟣 Perdido / Inubicado</button>
+                                                            <button type="submit" ${state.isLoading ? 'disabled' : ''} class="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-bold py-3 rounded-xl shadow-md shadow-emerald-600/20">${state.isLoading ? 'Procesando...' : 'Confirmar Cobro'}</button>
+                                                            <button id="btn-marcar-perdido" type="button" ${state.isLoading ? 'disabled' : ''} class="bg-purple-600 hover:bg-purple-700 disabled:opacity-60 text-white font-bold py-3 px-4 rounded-xl text-sm">🟣 Perdido / Inubicado</button>
                                                         </div>
                                                     </form>
                                                 ` : `<div class="text-sm text-slate-700 mt-2">Este recibo ya figura como <strong>${esc(state.reciboEncontrado.estado)}</strong>. Si hubo un error, edítalo desde el Dashboard.</div>`}
@@ -1611,7 +1622,7 @@
                 document.getElementById('gerencia-search').addEventListener('input', (e) => { state.busquedaUsuarioGerencia = e.target.value; render(); });
                 document.getElementById('gerencia-sede').addEventListener('change', (e) => { state.filtroGerenciaSede = e.target.value; render(); });
                 document.getElementById('btn-sync-maestro').addEventListener('click', async () => {
-                    state.isLoading = true; render();
+                    setLoading(true, 'Sincronizando Script Maestro de Usuarios...');
                     try {
                         const res = await callApi({ action: 'sincronizarUsuarios', token: state.session.token, usuario: state.session.user.usuario });
                         if (res.status === 'ok') { state.usuariosPermisos = res.usuarios || []; showToast("Usuarios sincronizados con Script Maestro."); }
